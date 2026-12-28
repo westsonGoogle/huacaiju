@@ -17,11 +17,11 @@
    cd 画猜局
    npm run build && npm start
    ```
-2. 用花生壳 HTTPS 映射（推荐固定域名）或 Cloudflare 隧道，把 `http://localhost:3000` 映射为 `https://xxxx.goho.co` 之类的地址。步骤见 `docs/外网访问与内网穿透.md`。
-3. 验证后端可被外网访问：浏览器打开 `https://xxxx.goho.co/api/health`，应返回 `{"ok":true,...}`。
-4. 确认隧道是 **HTTPS/WSS**：GitHub Pages 页面是 HTTPS，Socket.IO 会自动连 `wss://xxxx.goho.co`；花生壳 HTTPS 映射 / Cloudflare 隧道都支持 WebSocket。
+2. 用任意一种 HTTPS 隧道把 `http://localhost:3000` 映射为 `https://...` 地址：ngrok 免费隧道（`ngrok http 3000` → `https://xxxx.ngrok-free.dev`）、花生壳 HTTPS 映射（`https://xxxx.goho.co`）或 Cloudflare 隧道。步骤见 `docs/外网访问与内网穿透.md`。
+3. 验证后端可被外网访问：打开 `https://你的隧道域名/api/health`，应返回 `{"ok":true,...}`（用浏览器直接打开 ngrok 根地址时若见到 ngrok 提示页，点 Visit Site 即可，不影响前端连接）。
+4. 确认隧道是 **HTTPS/WSS**：GitHub Pages 页面是 HTTPS，Socket.IO 会自动连 `wss://你的隧道域名`；ngrok / 花生壳 HTTPS 映射 / Cloudflare 隧道都支持 WebSocket。
 
-> 建议用固定地址（花生壳 HTTPS 映射的壳域名，或 Cloudflare 命名隧道 + 自己的域名）。临时隧道每次重启地址都会变，变了要回来改 GitHub 变量并重新部署。
+> 建议用固定地址（花生壳 HTTPS 映射的壳域名、ngrok 保留域名，或 Cloudflare 命名隧道 + 自己的域名）。临时隧道每次重启地址都会变，变了要回来改 GitHub 变量并重新部署。
 
 ---
 
@@ -68,13 +68,23 @@
 
 ---
 
-## 四、改了后端地址怎么办
+## 四、常见问题
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `https://westsongoogle.github.io/huacaiju/` 打开是 **404** | Pages 还没成功部署。看仓库 **Actions → Deploy web to GitHub Pages** 最新一次运行：如果是红叉且提示「请先在仓库 Settings → … 添加 VITE_SERVER_URL」，说明还没加变量；加完变量后点 **Run workflow** 重跑。还要确认 **Settings → Pages → Source = GitHub Actions** |
+| 工作流提示 `VITE_SERVER_URL 必须以 https:// 开头` | 变量填成了 `http://` 或多了路径。改成 `https://xxxx.ngrok-free.dev` 这种纯协议+域名 |
+| 页面能打开，但一直进不了房 | 先在手机浏览器打开 `https://你的后端域名/api/health`，能返回 JSON 才算后端通；再看 Mac mini 上 `npm start` 和 ngrok/隧道进程是否还在。ngrok 路径变化后要更新变量并重跑工作流 |
+| 用 ngrok 当后端 | 前端已内置对 ngrok 的兼容（优先 WebSocket；polling 自动带 `ngrok-skip-browser-warning` 头），无需手动配置 |
+| 改了代码推送后没更新 | Actions 里看最新运行是否成功；同一次提交只触发一次，失败重跑用 Run workflow |
+
+## 五、改了后端地址怎么办
 
 临时隧道换了域名时：仓库 **Settings → Variables → 修改 `VITE_SERVER_URL`** → **Actions → Deploy web to GitHub Pages → Run workflow** 重新构建即可，不需要改代码。
 
 ---
 
-## 五、本地演练（不推 GitHub 也能验证 Pages 构建）
+## 六、本地演练（不推 GitHub 也能验证 Pages 构建）
 
 ```bash
 cd 画猜局
@@ -95,7 +105,7 @@ npm run build          # 恢复普通构建（history 路由，同源后端）
 
 ---
 
-## 六、它改了什么（原理）
+## 七、它改了什么（原理）
 
 | 位置 | 改动 |
 |---|---|
@@ -110,7 +120,7 @@ npm run build          # 恢复普通构建（history 路由，同源后端）
 
 ---
 
-## 七、限制与注意
+## 八、限制与注意
 
 - **后端必须一直在线**：Mac mini 不睡眠、`npm start` 和花生壳客户端/隧道都要运行；隧道断了页面能打开但进不了房。
 - **HTTPS 强制**：Pages 是 HTTPS，后端必须是 HTTPS/WSS；不能填 `http://` 或局域网 IP。

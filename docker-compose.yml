@@ -1,0 +1,18 @@
+services:
+  huacaiju:
+    build: .
+    container_name: huacaiju
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      # 公网部署时打开并填对外地址（决定二维码/邀请链接）
+      # PUBLIC_URL: "https://game.example.com"
+      # 局域网现场用 Docker 时填宿主机局域网 IP（容器里自动探测到的是容器网卡）
+      # LAN_HOST: "192.168.3.78"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    # Linux 现场局域网若想自动探测宿主机局域网 IP，可改用 host 网络：
+    # network_mode: host

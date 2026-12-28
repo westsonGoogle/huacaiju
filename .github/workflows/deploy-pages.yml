@@ -1,0 +1,74 @@
+name: Deploy web to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Validate backend URL
+        env:
+          SERVER_URL: ${{ vars.VITE_SERVER_URL }}
+        run: |
+          if [ -z "$SERVER_URL" ]; then
+            echo "::error::请先在仓库 Settings → Secrets and variables → Actions → Variables 添加 VITE_SERVER_URL（后端隧道的 HTTPS 地址，如 https://xxxx.goho.co）"
+            exit 1
+          fi
+          case "$SERVER_URL" in
+            https://*) ;;
+            *)
+              echo "::error::VITE_SERVER_URL 必须以 https:// 开头（GitHub Pages 是 HTTPS，后端必须是 HTTPS/WSS）"
+              exit 1
+              ;;
+          esac
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build web (GitHub Pages - base + hash router + external backend)
+        env:
+          VITE_BASE: ${{ vars.VITE_BASE || '/huacaiju/' }}
+          VITE_ROUTER_MODE: hash
+          VITE_SERVER_URL: ${{ vars.VITE_SERVER_URL }}
+        run: npm run build -w web
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

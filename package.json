@@ -1,0 +1,28 @@
+{
+  "name": "huacaiju",
+  "version": "0.1.0",
+  "private": true,
+  "description": "画猜局 · 面对面你画我猜（局域网/公网通用的实时多人 H5 派对游戏）",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c yellow,cyan \"npm run dev -w server\" \"npm run dev -w web\"",
+    "dev:server": "npm run dev -w server",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w web",
+    "build:pages": "VITE_BASE=/huacaiju/ VITE_ROUTER_MODE=hash npm run build -w web -- --outDir dist-pages",
+    "start": "npm run start -w server",
+    "sim": "tsx scripts/simulate.ts",
+    "sim:edge": "tsx scripts/simulate-edge.ts",
+    "ui:check": "node scripts/ui-check.mjs",
+    "typecheck": "tsc -p server/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "playwright-core": "^1.50.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

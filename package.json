@@ -16,8 +16,10 @@
     "start": "npm run start -w server",
     "sim": "tsx scripts/simulate.ts",
     "sim:edge": "tsx scripts/simulate-edge.ts",
+    "sim:fixes": "tsx scripts/simulate-fixes.ts",
     "ui:check": "node scripts/ui-check.mjs",
-    "typecheck": "tsc -p server/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
+    "typecheck": "tsc -p server/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit",
+    "check:words": "tsx scripts/check-words.ts"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

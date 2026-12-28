@@ -105,7 +105,7 @@ function setDiff(v: Difficulty): void {
           </div>
         </div>
         <p v-if="mySpectator" class="spectator-note">👀 你在旁观，下一局开始时会自动上场</p>
-        <p v-else-if="activePlayers.length < 2" class="need-more">还差 {{ 2 - activePlayers.length }} 个人就能开局，快喊人 👋</p>
+        <p v-else-if="connectedCount < 2" class="need-more">还差 {{ 2 - connectedCount }} 个人就能开局，快喊人 👋</p>
         <p v-else class="ready-text">人齐了就可以开画，至少 2 人，最多 {{ MAX_PLAYERS }} 人</p>
       </section>
 

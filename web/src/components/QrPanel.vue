@@ -9,18 +9,25 @@ const props = withDefaults(defineProps<{ url: string; code: string; compact?: bo
   xl: false,
 });
 const dataUrl = ref('');
+let qrSeq = 0;
 
 async function makeQr(): Promise<void> {
-  if (!props.url) return;
+  const seq = ++qrSeq;
+  if (!props.url) {
+    dataUrl.value = '';
+    return;
+  }
   try {
-    dataUrl.value = await QRCode.toDataURL(props.url, {
+    const next = await QRCode.toDataURL(props.url, {
       errorCorrectionLevel: 'M',
       margin: 1,
       width: 420,
       color: { dark: '#211C17', light: '#FFFDF6' },
     });
+    // 只接受最后一次请求的结果，避免切房间时旧二维码后返回把新二维码覆盖
+    if (seq === qrSeq) dataUrl.value = next;
   } catch {
-    dataUrl.value = '';
+    if (seq === qrSeq) dataUrl.value = '';
   }
 }
 

@@ -31,6 +31,7 @@ function sanitizeCode(): void {
 }
 
 function createRoom(): void {
+  if (creating.value) return;
   error.value = '';
   const n = name.value.trim();
   if (!n) {
@@ -43,8 +44,14 @@ function createRoom(): void {
   }
   creating.value = true;
   saveProfile({ name: n, avatar: avatar.value });
-  socket.emit('room:create', { name: n, avatar: avatar.value }, (ack: CreateAck) => {
+  // 超时兜底：弱网下 ack 丢失时不至于按钮永久卡在“正在建房…”
+  socket.timeout(8000).emit('room:create', { name: n, avatar: avatar.value }, (err: Error | null, ack?: CreateAck) => {
     creating.value = false;
+    if (err) {
+      error.value = '服务器没响应，请检查网络后重试';
+      toast(error.value, 'error');
+      return;
+    }
     if (ack?.ok && ack.code && ack.playerId && ack.token) {
       setCred(ack.code, { playerId: ack.playerId, token: ack.token });
       router.push(`/room/${ack.code}`);

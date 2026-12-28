@@ -32,9 +32,9 @@ export const DIFFICULTY_LABEL: Record<Difficulty, string> = {
 };
 
 export const DIFFICULTY_HINT: Record<Difficulty, string> = {
-  easy: '全是常见小东西，新手/小孩友好',
+  easy: '全是简单常见词，新手/小孩友好',
   normal: '简单 + 进阶混合，最推荐',
-  hard: '进阶 + 烧脑，成语/热梗出场',
+  hard: '全是烧脑难题，成语/故事/热梗/冷门词扎堆',
   mixed: '完全随机，全难度',
 };
 
@@ -44,11 +44,11 @@ export const DEFAULT_CONFIG: RoomConfig = {
   difficulty: 'normal',
 };
 
-/** 难度对应的词库难度过滤 */
+/** 难度对应的词库难度过滤（困难只出 diff=3，避免“困难”里混入大量普通词） */
 export const DIFFICULTY_FILTER: Record<Difficulty, Array<1 | 2 | 3>> = {
   easy: [1],
   normal: [1, 2],
-  hard: [2, 3],
+  hard: [3],
   mixed: [1, 2, 3],
 };
 

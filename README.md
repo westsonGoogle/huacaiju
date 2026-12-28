@@ -24,7 +24,9 @@
 - **一键保存战报图**：PNG 长图，含排名、称号、两幅画作、房间号和二维码
 - **大屏模式** `/screen`：大画布 + 计时环 + 实时比分 + 现场弹幕 + 扫码牌；结算页展示领奖台与全部画作
 - **弱网 / 掉线兜底**：画手掉线暂停并保留剩余时间，20 秒不回来自动跳过；房主掉线自动移交；中途可进「旁观席」，下一局自动上场
-- **词库**：542 个原创词，11 个分类（动物/食物/日常/交通/自然/动作/职业/影视/成语/热梗/地点），三档难度 + 别名判定
+- **词库**：1374 个原创词，25 个分类（动物/植物/食物/生活用品/服饰/家居/数码家电/学习用品/乐器/玩具/运动/交通/自然/动作/活动/职业/动漫/人物/成语/故事/网络热梗/地点/地标/游乐/医疗用品），三档难度 + 别名判定
+  - 难度选词：简单=仅常见词；普通=简单+进阶；困难=只出烧脑词（成语/故事/热梗/冷门词）；混合=全部随机
+  - 题库校验：`npm run check:words`（查重词、别名冲突、分类合法性、各难度池数量）
 - **零外网依赖**：字体、二维码、脚本全部本地打包；同 Wi-Fi 下不需要互联网
 - **对局落盘（可选）**：每局结束追加一行到 `data/games.jsonl`，给后续运营数据用
 
@@ -144,7 +146,7 @@ docker compose up -d --build
 ├── shared/                 # 前后端共享
 │   ├── types.ts            # 协议与状态类型
 │   ├── constants.ts        # 时长、颜色、头像、上限等
-│   └── words.ts            # 542 词原创词库（三档难度、分类、别名）
+│   └── words.ts            # 1374 词原创词库（25 个分类、三档难度、别名）
 ├── server/
 │   └── src/
 │       ├── index.ts        # Express + Socket.IO + 静态托管 + /api/config
@@ -158,8 +160,10 @@ docker compose up -d --build
 │       ├── lib/            # socket、profile、poster（战报图）、render（笔画回放）、publicOrigin
 │       └── styles/main.css
 ├── scripts/
+│   ├── check-words.ts      # 词库校验（重词/别名冲突/分类/难度池统计）
 │   ├── simulate.ts         # 无头对局模拟（3 客户端完整跑一局）
 │   ├── simulate-edge.ts    # 掉线暂停/重连/旁观/跳过/回大厅
+│   ├── simulate-fixes.ts   # 大屏切房隔离、困难词池、旁观者接任房主等回归
 │   └── ui-check.mjs        # Playwright + 系统 Chrome 真实 UI 走查 + 截图
 ├── docs/                   # 既有方案文档 + screenshots 实机截图
 ├── Dockerfile / docker-compose.yml
@@ -192,8 +196,10 @@ docker compose up -d --build
 PORT=3010 npm start
 
 # 终端 B：
+npm run check:words                              # 词库校验（不依赖服务）
 SIM_URL=http://localhost:3010 npm run sim        # 3 客户端完整对局（选词→画→猜→结算→重连→再来一局）
 SIM_URL=http://localhost:3010 npm run sim:edge   # 画手掉线暂停/重连、旁观者、20s 跳过、回大厅（约 30s）
+SIM_URL=http://localhost:3010 npm run sim:fixes  # 大屏切房/困难词池/非法建房/旁观者房主回归
 
 # 需要本机装有 Google Chrome：
 UI_URL=http://localhost:3010 npm run ui:check     # 4 个浏览器页真实走完一局并输出 docs/screenshots/*.png
@@ -201,13 +207,13 @@ UI_URL=http://localhost:3010 npm run ui:check     # 4 个浏览器页真实走�
 npm run typecheck                                 # 服务端 tsc + 前端 vue-tsc
 ```
 
-最近一次结果：`simulate.ts` ✅、`simulate-edge.ts` ✅、`ui-check.mjs` ✅（0 浏览器报错）。
+最近一次结果：`check-words.ts` ✅（1374 词 / 25 分类）、`simulate.ts` ✅、`simulate-edge.ts` ✅、`simulate-fixes.ts` ✅、`ui-check.mjs` ✅（0 浏览器报错）。
 
 ---
 
 ## 七、自定义
 
-- **加词 / 改词**：编辑 `shared/words.ts`，格式 `w('词', '分类', 难度 1|2|3, '别名1', '别名2')`；改完重启即可
+- **加词 / 改词**：编辑 `shared/words.ts`，格式 `w('词', '分类', 难度 1|2|3, '别名1', '别名2')`；分类必须是 `WORD_CATEGORIES` 中已有分类，改完先跑 `npm run check:words` 确认没有重词/别名冲突，再重启服务
 - **改时长/颜色/头像/上限**：`shared/constants.ts`（`CHOOSE_MS`、`ROUND_END_MS`、`DRAWER_GRACE_MS`、`COLORS`、`AVATARS`、`MAX_PLAYERS` 等）
 - **改品牌色/字体**：`web/src/styles/main.css` 顶部 CSS 变量；显示字体在 `web/src/main.ts` 引入的 `@fontsource/zcool-kuaile`（OFL 协议、本地打包）
 - **应用图标**：`web/public/favicon.svg`

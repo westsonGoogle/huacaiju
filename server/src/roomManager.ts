@@ -220,8 +220,12 @@ export class RoomManager {
 
   stats(): { rooms: number; players: number; screens: number } {
     let players = 0;
-    for (const room of this.rooms.values()) players += room.players.filter((p) => p.connected).length;
-    return { rooms: this.rooms.size, players, screens: 0 };
+    let screens = 0;
+    for (const room of this.rooms.values()) {
+      players += room.players.filter((p) => p.connected).length;
+      screens += this.io.sockets.adapter.rooms.get(watch(room.code))?.size ?? 0;
+    }
+    return { rooms: this.rooms.size, players, screens };
   }
 
   // ───────────── socket 入口 ─────────────
@@ -273,7 +277,10 @@ export class RoomManager {
     } catch (e) {
       const err = e as Error & { expected?: boolean };
       if (!err.expected) console.error('[room] unexpected error:', err);
-      if (typeof ack === 'function') ack({ ok: false, error: err.message || '操作失败，请重试' });
+      if (typeof ack === 'function') {
+        // 预期内的业务错误原样提示；未预期异常不把内部堆栈/信息暴露给客户端
+        ack({ ok: false, error: err.expected ? err.message || '操作失败' : '服务器开小差了，请重试' });
+      }
     }
   }
 
@@ -350,10 +357,11 @@ export class RoomManager {
   // ───────────── 建房 / 加入 / 重连 ─────────────
 
   private createRoom(socket: Socket, payload: unknown): CreateAck {
-    this.detachSocket(socket, true);
     const data = (payload ?? {}) as { name?: unknown; avatar?: unknown };
+    // 先校验再离开旧房间：参数不合法时不应把玩家从原房间踢掉
     const name = this.validateName(data.name);
     const avatar = this.pickAvatar(data.avatar);
+    this.detachSocket(socket, true);
     let code = '';
     for (let i = 0; i < 300; i++) {
       // 只用 1–9 生成房间号：好念、好打，也避开手写体数字 0 的歧义
@@ -473,6 +481,16 @@ export class RoomManager {
     if (code.length !== 4) fail('房间号是 4 位数字');
     const room = this.rooms.get(code);
     if (!room) fail('房间不存在或已解散');
+
+    const prev = this.sd(socket);
+    if (prev.code && !prev.screen) {
+      // 同一连接从玩家身份切到大屏：先按离房处理，避免继续以玩家身份留在旧房间
+      this.detachSocket(socket, true);
+    } else if (prev.code && prev.screen && prev.code !== code) {
+      // 大屏切换房间：必须退出上一个房间的 watch 频道，否则会收到旧房间的弹幕/笔画
+      socket.leave(watch(prev.code));
+    }
+
     socket.join(watch(code));
     socket.data = { code, screen: true } satisfies SockData;
     socket.emit('room:state', this.buildState(room, null));
@@ -481,8 +499,11 @@ export class RoomManager {
 
   /** 离开当前所在的房间（用于 leave 以及切换房间前清理） */
   private detachSocket(socket: Socket, immediate: boolean): void {
-    const { code, playerId } = this.sd(socket);
-    if (code) socket.leave(chan(code));
+    const { code, playerId, screen } = this.sd(socket);
+    if (code) {
+      socket.leave(chan(code));
+      if (screen) socket.leave(watch(code));
+    }
     socket.data = {};
     if (!code || !playerId) return;
     const room = this.rooms.get(code);

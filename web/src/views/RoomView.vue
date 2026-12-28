@@ -38,6 +38,7 @@ let leaving = false;
 
 const room = computed(() => payload.value?.room ?? null);
 const you = computed<YouState | null>(() => payload.value?.you ?? null);
+const hostName = computed(() => room.value?.players.find((p) => p.isHost)?.name || '');
 
 const remainingMs = computed(() => {
   const r = room.value;
@@ -193,6 +194,9 @@ onBeforeUnmount(() => {
   socket.off('connect', onConnect);
   socket.off('disconnect', onDisconnect);
   if (tick !== null) window.clearInterval(tick);
+  // 浏览器后退 / 直接改地址离开房间时，Socket 不会自动断开：
+  // 主动通知服务端离房，避免大厅里留下“幽灵玩家”或占着房主位置
+  if (!leaving && socket.connected) socket.emit('room:leave');
 });
 </script>
 
@@ -216,6 +220,7 @@ onBeforeUnmount(() => {
         :code="room.code"
         :you="you"
         :connected="connected"
+        :host-name="hostName"
         @again="onAgain"
         @lobby="onLobby"
         @leave="onLeave"

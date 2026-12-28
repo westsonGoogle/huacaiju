@@ -33,6 +33,8 @@ const offset = ref(0);
 const canvasRef = ref<InstanceType<typeof DrawingCanvas> | null>(null);
 
 let tick: number | null = null;
+/** 每次 screen:join 递增，用于丢弃切换房间后才回来的旧响应 */
+let joinSeq = 0;
 
 const room = computed(() => payload.value?.room ?? null);
 const phase = computed(() => room.value?.phase ?? 'lobby');
@@ -92,12 +94,16 @@ function onState(p: StatePayload): void {
   else if (p.room.feed.length >= feed.value.length) feed.value = [...p.room.feed];
 }
 function onFeed(item: FeedItem): void {
+  if (!payload.value) return;
   feed.value = [...feed.value.slice(-29), item];
 }
 function onDrawOp(op: DrawOp): void {
+  if (!payload.value) return;
   canvasRef.value?.applyOp(op);
 }
 function onClosed(info?: { message?: string }): void {
+  joinSeq += 1;
+  loading.value = false;
   payload.value = null;
   feed.value = [];
   errorMsg.value = info?.message || '房间已解散';
@@ -109,10 +115,20 @@ function joinScreen(c: string = code.value): void {
     errorMsg.value = '房间号是 4 位数字';
     return;
   }
+  if (!socket.connected) {
+    loading.value = false;
+    return;
+  }
+  const seq = ++joinSeq;
   loading.value = true;
   errorMsg.value = '';
-  socket.emit('screen:join', { code: c }, (ack: OkAck) => {
+  socket.timeout(8000).emit('screen:join', { code: c }, (err: Error | null, ack?: OkAck) => {
+    if (seq !== joinSeq) return;
     loading.value = false;
+    if (err) {
+      errorMsg.value = '连接超时，请检查网络后重试';
+      return;
+    }
     if (ack?.ok) {
       epoch.value += 1;
     } else {
@@ -155,6 +171,8 @@ function onDisconnect(): void {
 
 watch(code, (c, prev) => {
   if (c === prev) return;
+  joinSeq += 1; // 作废上一个房间还在路上的 screen:join 响应
+  loading.value = false;
   payload.value = null;
   feed.value = [];
   epoch.value = 0;
@@ -173,7 +191,8 @@ onMounted(() => {
   tick = window.setInterval(() => {
     now.value = Date.now() + offset.value;
   }, 100);
-  if (code.value) joinScreen(code.value);
+  // 已连接才立即加入；未连接时等 onConnect 统一触发，避免重复 screen:join
+  if (code.value && socket.connected) joinScreen(code.value);
 });
 
 onBeforeUnmount(() => {

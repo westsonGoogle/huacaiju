@@ -158,7 +158,13 @@ async function main(): Promise<void> {
   assert(result.history.length === 1, 'only completed turn in history');
   assert(result.totalTurns === 2, 'totalTurns 2');
   assert(fin.you?.isHost === true, 'remaining connected player became host');
-  assert((spec.state?.room.phase ?? '') === 'gameEnd' && spec.state!.you?.spectator === true, 'spectator remains spectator at gameEnd');
+  // 不同 socket 收到 broadcast 的先后顺序不保证，等旁观者自己的 gameEnd 状态到齐再断言
+  const specEnd = await waitFor(
+    () => (spec.state?.room.phase === 'gameEnd' && spec.state.room.result ? spec.state : null),
+    3000,
+    'spectator gameEnd state',
+  );
+  assert(specEnd.you?.spectator === true, 'spectator remains spectator at gameEnd');
 
   console.log('7) 回到大厅：离线玩家移除，旁观者转为正式玩家');
   const rl = await emitAck<OkAck>(d.client.socket, 'game:restart', { toLobby: true });

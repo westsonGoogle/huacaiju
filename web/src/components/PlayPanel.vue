@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { COLORS, GUESS_MAX, STROKE_SIZES } from '../../../shared/constants';
 import type { DrawOp, FeedItem, RoomState, Tool, YouState } from '../../../shared/types';
 import BrandLogo from './BrandLogo.vue';
@@ -70,6 +70,14 @@ const pausedLeftSec = computed(() =>
 
 const choices = computed(() => props.room.choices ?? []);
 const diffLabel = (d: number): string => (d === 1 ? '简单' : d === 2 ? '普通' : '困难');
+
+// 换回合 / 换阶段时清空上一轮没提交的猜词，避免带着旧输入进入下一题
+watch(
+  () => `${props.room.turnIndex}:${props.room.phase}`,
+  () => {
+    guessText.value = '';
+  },
+);
 
 function pickColor(c: string): void {
   color.value = c;

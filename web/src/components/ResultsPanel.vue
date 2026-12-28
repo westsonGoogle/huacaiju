@@ -13,6 +13,8 @@ const props = defineProps<{
   code: string;
   you: YouState | null;
   connected: boolean;
+  /** 当前房主昵称（对局结束后房主可能已移交，result 里是结算时的旧快照） */
+  hostName?: string;
 }>();
 
 const emit = defineEmits<{
@@ -23,7 +25,9 @@ const emit = defineEmits<{
 
 const isHost = computed(() => !!props.you?.isHost);
 const isSpectator = computed(() => !!props.you?.spectator);
-const hostName = computed(() => props.result.players.find((p) => p.isHost)?.name || '房主');
+const currentHostName = computed(
+  () => props.hostName || props.result.players.find((p) => p.isHost)?.name || '房主',
+);
 const top3 = computed(() => props.result.players.slice(0, 3));
 const podiumOrder = computed(() => {
   const [p1, p2, p3] = top3.value;
@@ -159,29 +163,30 @@ function onLobby(): void {
       </section>
 
       <section class="actions">
-        <template v-if="isSpectator">
-          <div class="waiting-box">👀 你在旁观 · 房主开下一局时你会上场</div>
-        </template>
-        <template v-else-if="isHost">
+        <!-- 先判断房主：房主掉线后房主可能移交给旁观者，此时也要能开下一局 -->
+        <template v-if="isHost">
           <button type="button" class="btn btn-primary btn-lg" :disabled="!connected" @click="onAgain">
             再来一局 <span class="arrow">→</span>
           </button>
           <button type="button" class="btn" :disabled="!connected" @click="onLobby">回到房间</button>
         </template>
+        <template v-else-if="isSpectator">
+          <div class="waiting-box">👀 你在旁观 · 房主开下一局时你会上场</div>
+        </template>
         <template v-else>
           <div class="waiting-box">
             <span class="waiting-dots"><i></i><i></i><i></i></span>
-            等房主 {{ hostName }} 开下一局
+            等房主 {{ currentHostName }} 开下一局
           </div>
         </template>
         <button type="button" class="btn" :disabled="posterBusy" @click="savePoster">
           {{ posterBusy ? '正在生成…' : '📸 保存战报图' }}
         </button>
       </section>
-      <p v-if="isHost && !isSpectator" class="res-foot">
+      <p v-if="isHost" class="res-foot">
         「再来一局」立刻用同样设置开新局；想改时间/难度点「回到房间」
       </p>
-      <p v-else-if="!isHost && !isSpectator" class="res-foot">急的话先保存战报图，发群里馋一下没来的人</p>
+      <p v-else-if="!isSpectator" class="res-foot">急的话先保存战报图，发群里馋一下没来的人</p>
     </main>
 
     <Teleport to="body">

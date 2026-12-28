@@ -21,15 +21,48 @@ const joining = ref(false);
 const errorMsg = ref('');
 const connected = ref(socket.connected);
 const rejoinTrying = ref(false);
+let rejoinTried = false;
+
+/** 已有本房间凭证时尝试自动回到房间；等 Socket 连上再发，避免还没连上就超时 */
+function tryRejoin(): void {
+  if (rejoinTried) return;
+  const cred = getCred(code.value);
+  if (!cred) {
+    rejoinTrying.value = false;
+    return;
+  }
+  rejoinTried = true;
+  rejoinTrying.value = true;
+  socket.timeout(8000).emit(
+    'room:rejoin',
+    { code: code.value, playerId: cred.playerId, token: cred.token },
+    (err: Error | null, ack?: OkAck) => {
+      rejoinTrying.value = false;
+      if (!err && ack?.ok) {
+        router.replace(`/room/${code.value}`);
+        return;
+      }
+      clearCred(code.value);
+      if (err) {
+        // 服务端可能已经处理了 rejoin 只是回包丢了：先离房清理，避免重新进局时昵称被自己占用
+        socket.emit('room:leave');
+        toast('重连超时，请重新进局', 'error');
+      }
+    },
+  );
+}
 
 function onConnect(): void {
   connected.value = true;
+  if (getCred(code.value)) tryRejoin();
+  else rejoinTrying.value = false;
 }
 function onDisconnect(): void {
   connected.value = false;
 }
 
 function submit(): void {
+  if (joining.value) return;
   errorMsg.value = '';
   const n = name.value.trim();
   if (!n) {
@@ -42,31 +75,37 @@ function submit(): void {
   }
   joining.value = true;
   saveProfile({ name: n, avatar: avatar.value });
-  socket.emit('room:join', { code: code.value, name: n, avatar: avatar.value }, (ack: JoinAck) => {
-    joining.value = false;
-    if (ack?.ok && ack.playerId && ack.token) {
-      setCred(code.value, { playerId: ack.playerId, token: ack.token });
-      if (ack.spectator) toast('游戏进行中，先进旁观席，下一局一起玩', 'ok', 2200);
-      router.replace(`/room/${code.value}`);
-    } else {
-      errorMsg.value = ack?.error || '进房失败，检查一下房间号';
-      toast(errorMsg.value, 'error');
-    }
-  });
+  socket.timeout(8000).emit(
+    'room:join',
+    { code: code.value, name: n, avatar: avatar.value },
+    (err: Error | null, ack?: JoinAck) => {
+      joining.value = false;
+      if (err) {
+        // 极端情况下服务端已进房成功但回包丢失：清理掉半成品身份，保证可以重试
+        socket.emit('room:leave');
+        errorMsg.value = '服务器没响应，请检查网络后重试';
+        toast(errorMsg.value, 'error');
+        return;
+      }
+      if (ack?.ok && ack.playerId && ack.token) {
+        setCred(code.value, { playerId: ack.playerId, token: ack.token });
+        if (ack.spectator) toast('游戏进行中，先进旁观席，下一局一起玩', 'ok', 2200);
+        router.replace(`/room/${code.value}`);
+      } else {
+        errorMsg.value = ack?.error || '进房失败，检查一下房间号';
+        toast(errorMsg.value, 'error');
+      }
+    },
+  );
 }
 
 onMounted(() => {
   void loadConfig();
   socket.on('connect', onConnect);
   socket.on('disconnect', onDisconnect);
-  const cred = getCred(code.value);
-  if (cred) {
-    rejoinTrying.value = true;
-    socket.emit('room:rejoin', { code: code.value, playerId: cred.playerId, token: cred.token }, (ack: OkAck) => {
-      rejoinTrying.value = false;
-      if (ack?.ok) router.replace(`/room/${code.value}`);
-      else clearCred(code.value);
-    });
+  if (getCred(code.value)) {
+    if (socket.connected) tryRejoin();
+    else rejoinTrying.value = true; // 等 connect 事件触发后再 rejoin
   }
 });
 

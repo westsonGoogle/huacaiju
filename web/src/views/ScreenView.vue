@@ -321,6 +321,10 @@ onBeforeUnmount(() => {
               <template v-else>
                 <span class="s-hint-sub">猜一猜</span>
                 <span class="s-hint-main display">{{ room.wordHint?.cat }} · {{ room.wordHint?.len }} 个字</span>
+                <span v-if="room.hint" class="s-hint-tip">
+                  💡 {{ room.hint.label }}：<b>{{ room.hint.text }}</b>
+                  <template v-if="room.hint.unlockedBy"> · {{ room.hint.unlockedBy.name }} 看广告解锁</template>
+                </span>
               </template>
             </div>
             <TimerRing :remaining-ms="remainingMs" :total-ms="totalMs" :size="92" />
@@ -705,6 +709,28 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+}
+.s-hint-tip {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 2px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--yellow);
+  font-size: clamp(11px, 1vw, 15px);
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: pop-in 0.2s ease both;
+}
+.s-hint-tip b {
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  font-size: 1.12em;
 }
 .s-canvas-shell {
   position: relative;

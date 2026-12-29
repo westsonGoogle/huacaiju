@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RouterView } from 'vue-router';
 import ToastHost from './components/ToastHost.vue';
+import RewardAdHost from './components/RewardAdHost.vue';
 </script>
 
 <template>
@@ -9,4 +10,5 @@ import ToastHost from './components/ToastHost.vue';
     <component :is="Component" :key="route.fullPath" />
   </RouterView>
   <ToastHost />
+  <RewardAdHost />
 </template>

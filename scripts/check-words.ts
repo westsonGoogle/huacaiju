@@ -5,6 +5,7 @@
 import { DIFFICULTY_FILTER } from '../shared/constants';
 import type { Difficulty } from '../shared/types';
 import { WORDS, WORD_BANK, WORD_CATEGORIES } from '../shared/words';
+import { pinyinInitials } from '../server/src/hint';
 
 function normalize(s: string): string {
   return s
@@ -63,6 +64,27 @@ if (WORD_BANK.length !== expectedTotal) {
   errors.push(`WORD_BANK 去重后数量 ${WORD_BANK.length} ≠ WORDS ${expectedTotal}（有重复词）`);
 }
 
+// 看广告提示校验：每个词都能生成拼音首字母，且提示不能直接等于完整答案
+const hintSamples: Array<[string, string]> = [
+  ['坐井观天', 'Z J G T'],
+  ['哪吒', 'N Z'],
+  ['曹操', 'C C'],
+  ['哆啦A梦', 'D L A M'],
+  ['T恤', 'T X'],
+  ['卡拉OK', 'K L O K'],
+];
+for (const [word, expected] of hintSamples) {
+  const got = pinyinInitials(word);
+  if (got !== expected) errors.push(`拼音首字母异常：${word} 期望「${expected}」实际「${got}」`);
+}
+for (const e of WORD_BANK) {
+  const hint = pinyinInitials(e.w);
+  if (!hint) errors.push(`无法生成拼音提示：${e.w}`);
+  else if (hint.replace(/\s+/g, '').toLowerCase() === normalize(e.w)) {
+    errors.push(`提示直接暴露完整答案：${e.w} → ${hint}`);
+  }
+}
+
 // 各难度池必须足够大（选词一次要 3 个不重复词）；池子大小必须与真实选词规则一致
 const pools = Object.keys(DIFFICULTY_FILTER) as Difficulty[];
 const poolSizes = Object.fromEntries(
@@ -87,6 +109,7 @@ for (const c of catCount.keys()) {
 console.log(`词库总数：${expectedTotal} 个（去重后 ${WORD_BANK.length}）`);
 console.log(`难度分布：简单 ${diffCount[1]} / 普通 ${diffCount[2]} / 困难 ${diffCount[3]}`);
 console.log(`选词池：简单 ${poolSizes.easy} · 普通 ${poolSizes.normal} · 困难 ${poolSizes.hard} · 混合 ${poolSizes.mixed}`);
+console.log(`看广告提示（拼音首字母）示例：坐井观天 → ${pinyinInitials('坐井观天')}；哆啦A梦 → ${pinyinInitials('哆啦A梦')}；卡拉OK → ${pinyinInitials('卡拉OK')}`);
 console.log('\n分类分布（简单/普通/困难）：');
 for (const c of WORD_CATEGORIES) {
   const cd = catDiff.get(c) ?? { 1: 0, 2: 0, 3: 0 };

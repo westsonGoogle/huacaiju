@@ -117,6 +117,18 @@ export interface GameResult {
   totalTurns: number;
 }
 
+/** 看广告解锁的本回合公开提示（不直接给答案） */
+export interface TurnHint {
+  /** 提示等级（从 1 开始） */
+  level: number;
+  /** 提示类型名，例如「拼音首字母」 */
+  label: string;
+  /** 提示内容，例如「Z J G T」 */
+  text: string;
+  /** 解锁提示的玩家（观看广告的人） */
+  unlockedBy: { id: string; name: string; avatar: string } | null;
+}
+
 export interface RoomState {
   code: string;
   phase: Phase;
@@ -135,6 +147,8 @@ export interface RoomState {
   drawer: { id: string; name: string; avatar: string } | null;
   /** 猜的人能看到的提示：字数 + 分类（选词阶段为空） */
   wordHint: { len: number; cat: string } | null;
+  /** 本回合看广告解锁的公开提示（只有 drawing 阶段解锁后非空） */
+  hint: TurnHint | null;
   /** 只有画手在作画阶段能看到；roundEnd 时所有人可见 */
   word: string | null;
   /** 只有画手在选词阶段能看到 */

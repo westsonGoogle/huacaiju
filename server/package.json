@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "express": "^4.21.2",
+    "pinyin-pro": "^3.29.5",
     "socket.io": "^4.8.1",
     "tsx": "^4.19.0"
   },

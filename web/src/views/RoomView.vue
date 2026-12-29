@@ -11,6 +11,7 @@ import type {
   YouState,
 } from '../../../shared/types';
 import { phaseTotalMs } from '../../../shared/constants';
+import { rewardedAd } from '../lib/ads';
 import { clearCred, getCred } from '../lib/profile';
 import { socket } from '../lib/socket';
 import { toast } from '../lib/toast';
@@ -32,9 +33,11 @@ const epoch = ref(0);
 const now = ref(Date.now());
 const offset = ref(0);
 const playRef = ref<InstanceType<typeof PlayPanel> | null>(null);
+const adBusy = ref(false);
 
 let tick: number | null = null;
 let leaving = false;
+let disposed = false;
 
 const room = computed(() => payload.value?.room ?? null);
 const you = computed<YouState | null>(() => payload.value?.you ?? null);
@@ -149,6 +152,56 @@ function onGuess(text: string): void {
     }
   });
 }
+/**
+ * 用户主动点击「看广告解锁提示」：
+ * 先播放激励广告（H5 为模拟版；以后小游戏替换 ads.ts 的适配器即可），
+ * 完整看完后再请求服务端发放本回合的公开提示（拼音首字母，不直接给答案）。
+ */
+async function onRequestHint(): Promise<void> {
+  if (adBusy.value) return;
+  const r = room.value;
+  const u = you.value;
+  if (!r || !u || r.phase !== 'drawing' || r.paused || r.hint) return;
+  if (u.isDrawer || u.spectator) return;
+  if (!socket.connected) {
+    toast('网络断开，重连后再试', 'error', 1600);
+    return;
+  }
+  const turnIndex = r.turnIndex;
+  adBusy.value = true;
+  try {
+    const result = await rewardedAd.show();
+    if (disposed) return;
+    if (!result.completed) {
+      toast('完整看完广告才能解锁提示哦', 'info', 1800);
+      return;
+    }
+    const cur = room.value;
+    if (!cur || cur.turnIndex !== turnIndex || cur.phase !== 'drawing') {
+      toast('本回合已经结束，提示未解锁', 'info', 1800);
+      return;
+    }
+    if (cur.hint) return; // 看广告期间已有人先解锁
+    if (!socket.connected) {
+      toast('网络断开，提示没有领到', 'error', 1800);
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      socket.timeout(8000).emit('game:hint', {}, (err: Error | null, ack?: OkAck) => {
+        if (!disposed) {
+          if (err) toast('网络超时，提示没有领到', 'error', 1800);
+          else if (!ack?.ok && !room.value?.hint) toast(ack?.error || '解锁提示失败', 'error', 1800);
+        }
+        resolve();
+      });
+    });
+  } catch {
+    if (!disposed) toast('广告加载失败，稍后再试', 'error', 1800);
+  } finally {
+    adBusy.value = false;
+  }
+}
+
 function onAgain(): void {
   socket.emit('game:restart', { toLobby: false }, (ack: OkAck) => {
     if (!ack?.ok) toast(ack?.error || '开新局失败', 'error');
@@ -187,6 +240,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   socket.off('room:state', onState);
   socket.off('feed:new', onFeed);
   socket.off('draw:op', onDrawOp);
@@ -236,10 +290,12 @@ onBeforeUnmount(() => {
         :total-ms="totalMs"
         :now="now"
         :reload-nonce="epoch"
+        :hint-busy="adBusy"
         @choose="onChoose"
         @reroll="onReroll"
         @op="onOp"
         @guess="onGuess"
+        @request-hint="onRequestHint"
         @leave="onLeave"
       />
       <div v-else class="room-loading">

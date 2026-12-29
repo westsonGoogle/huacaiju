@@ -15,6 +15,7 @@ const props = defineProps<{
   totalMs: number;
   now: number;
   reloadNonce: number;
+  hintBusy?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -22,6 +23,7 @@ const emit = defineEmits<{
   (e: 'reroll'): void;
   (e: 'op', op: DrawOp): void;
   (e: 'guess', text: string): void;
+  (e: 'request-hint'): void;
   (e: 'leave'): void;
 }>();
 
@@ -37,6 +39,7 @@ const isDrawer = computed(() => props.you.isDrawer);
 const isSpectator = computed(() => props.you.spectator);
 const drawer = computed(() => props.room.drawer);
 const lastRound = computed(() => props.room.lastRound);
+const hint = computed(() => props.room.hint);
 const myScore = computed(() => props.room.players.find((p) => p.id === props.you.id)?.score ?? 0);
 
 const activePlayers = computed(() => props.room.players.filter((p) => !p.spectator));
@@ -313,6 +316,15 @@ defineExpose({ applyOp });
         </template>
 
         <template v-else-if="phase === 'drawing' && !isDrawer">
+          <!-- 看广告解锁的公开提示（拼音首字母，不直接给答案） -->
+          <div v-if="hint" class="hint-bar">
+            <span class="hint-ico" aria-hidden="true">💡</span>
+            <div class="hint-body">
+              <b>{{ hint.label }}：<span class="hint-letters">{{ hint.text }}</span></b>
+              <small v-if="hint.unlockedBy">{{ hint.unlockedBy.avatar }} {{ hint.unlockedBy.name }} 看广告解锁</small>
+            </div>
+          </div>
+
           <div v-if="isSpectator" class="spectator-bar">👀 旁观中 · 下一局开始时自动上场</div>
           <template v-else>
             <div v-if="feedTail.length" class="guess-feed">
@@ -342,6 +354,19 @@ defineExpose({ applyOp });
                 抢答
               </button>
             </form>
+            <button
+              v-if="!hint"
+              type="button"
+              class="hint-btn"
+              :disabled="!canGuess || !!hintBusy"
+              @click="emit('request-hint')"
+            >
+              <span class="hint-btn-ico" aria-hidden="true">🎬</span>
+              <span class="hint-btn-copy">
+                <b>{{ hintBusy ? '广告播放中…' : '看广告解锁提示' }}</b>
+                <small>只给拼音首字母 · 不直接给答案</small>
+              </span>
+            </button>
             <p v-if="room.paused" class="rule-tip warn">画手掉线了，等他回来再猜</p>
             <p v-else-if="!connected" class="rule-tip warn">网络断开，重连中…</p>
             <p v-else class="rule-tip">⚡ 第一个猜中的人得分最高，答对就结束本回合</p>
@@ -830,6 +855,50 @@ defineExpose({ applyOp });
   font-size: 16px;
   box-shadow: 3px 3px 0 var(--ink);
 }
+.hint-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+  padding: 8px 12px;
+  border: 2.5px solid var(--ink);
+  border-radius: 14px;
+  background: var(--yellow);
+  box-shadow: 2px 2px 0 var(--ink);
+  text-align: left;
+  animation: pop-in 0.2s ease both;
+}
+.hint-ico { font-size: 20px; line-height: 1; flex: none; }
+.hint-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hint-body b { font-size: 13px; font-weight: 900; line-height: 1.25; word-break: break-word; }
+.hint-letters {
+  font-family: var(--font-display);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  margin-left: 2px;
+}
+.hint-body small { font-size: 10px; font-weight: 700; color: var(--ink-soft); line-height: 1.3; }
+.hint-btn {
+  width: 100%;
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 2px dashed var(--ink);
+  border-radius: 14px;
+  background: #fff7de;
+  color: var(--ink);
+  transition: transform 0.08s ease, background 0.12s ease;
+}
+.hint-btn:hover:not(:disabled) { background: #ffe8a3; }
+.hint-btn:active:not(:disabled) { transform: scale(0.98); }
+.hint-btn:disabled { opacity: 0.45; }
+.hint-btn-ico { font-size: 19px; line-height: 1; flex: none; }
+.hint-btn-copy { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.25; }
+.hint-btn-copy b { font-size: 13px; font-weight: 900; }
+.hint-btn-copy small { font-size: 10px; font-weight: 700; color: var(--ink-soft); }
 .spectator-bar {
   padding: 13px 14px;
   border: 2.5px dashed var(--ink);

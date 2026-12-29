@@ -42,9 +42,11 @@ import type {
   Stroke,
   TitleAward,
   Tool,
+  TurnHint,
   WordEntry,
   YouState,
 } from '../../shared/types';
+import { HINT_LABEL, pinyinInitials } from './hint';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, '../../data');
@@ -55,6 +57,7 @@ const MAX_PTS_PER_BATCH = 256;
 const FEED_LIMIT = 20;
 const MIN_PLAYERS = 2;
 const GUESS_COOLDOWN_MS = 220;
+const HINT_COOLDOWN_MS = 800;
 
 const BAD_WORDS = [
   '操你', '草泥马', '傻逼', '傻b', '煞笔', '婊子', '贱人', '他妈的', '妈的', '去死',
@@ -165,6 +168,8 @@ interface PlayerInternal extends PlayerPublic {
   correctMs: number[];
   drawGuessMs: number[];
   lastGuessAt: number;
+  /** 上次申请解锁提示的时间（防刷） */
+  lastHintAt: number;
 }
 
 interface TurnInternal {
@@ -172,6 +177,8 @@ interface TurnInternal {
   choices: WordEntry[];
   rerollLeft: number;
   word: WordEntry | null;
+  /** 看广告解锁的公开提示；新回合会重置为 null */
+  hint: TurnHint | null;
   drawingMs: number;
   deadline: number | null;
   paused: { remainingMs: number; resumeAt: number } | null;
@@ -259,6 +266,10 @@ export class RoomManager {
       socket.on('game:reroll', (_payload: unknown, ack?: unknown) =>
         this.ack(ack, () => this.rerollWords(socket)),
       );
+      // 用户在客户端看完激励广告后调用；服务端只负责发放「本回合提示」奖励
+      socket.on('game:hint', (_payload: unknown, ack?: unknown) =>
+        this.ack(ack, () => this.unlockHint(socket)),
+      );
       socket.on('game:restart', (payload: unknown, ack?: unknown) =>
         this.ack(ack, () => this.restartGame(socket, payload)),
       );
@@ -335,6 +346,7 @@ export class RoomManager {
       correctMs: [],
       drawGuessMs: [],
       lastGuessAt: 0,
+      lastHintAt: 0,
     };
   }
 
@@ -631,6 +643,7 @@ export class RoomManager {
     p.correctMs = [];
     p.drawGuessMs = [];
     p.lastGuessAt = 0;
+    p.lastHintAt = 0;
   }
 
   private startGameInternal(room: RoomInternal): void {
@@ -742,6 +755,7 @@ export class RoomManager {
       choices,
       rerollLeft: REROLL_LIMIT,
       word: null,
+      hint: null,
       drawingMs: room.config.drawTime * 1000,
       deadline: now + CHOOSE_MS,
       paused: null,
@@ -958,6 +972,37 @@ export class RoomManager {
     }
     // 还在选词阶段：直接跳到下一位
     this.advanceWithoutTurn(room);
+  }
+
+  // ───────────── 看广告解锁提示 ─────────────
+
+  /**
+   * 发放「本回合提示」奖励：
+   * - 由客户端在激励视频完整播放完成后调用（H5 现为模拟广告，小游戏接 wx.createRewardedVideoAd 后同一个入口）
+   * - 每回合只有 1 次公开提示，全房间可见；画手 / 旁观者不能解锁
+   * - 服务端严格校验阶段、身份、是否已解锁和冷却，重复请求不会重复发奖
+   */
+  private unlockHint(socket: Socket): OkAck {
+    const { room, player } = this.requireActor(socket);
+    if (room.phase !== 'drawing' || !room.turn || !room.turn.word) fail('现在不能解锁提示');
+    if (room.turn.paused) fail('画手掉线了，等 TA 回来');
+    if (room.turn.drawerId === player.id) fail('画手已经知道答案啦');
+    if (player.spectator) fail('旁观中，下一局再一起玩');
+    if (room.turn.hint) fail('本回合提示已经解锁啦');
+    const now = Date.now();
+    if (now - player.lastHintAt < HINT_COOLDOWN_MS) fail('慢一点～');
+    player.lastHintAt = now;
+
+    const text = pinyinInitials(room.turn.word.w);
+    if (!text) fail('这个词暂时没有提示');
+    room.turn.hint = {
+      level: 1,
+      label: HINT_LABEL,
+      text,
+      unlockedBy: { id: player.id, name: player.name, avatar: player.avatar },
+    };
+    this.broadcastState(room);
+    return { ok: true };
   }
 
   // ───────────── 猜词 ─────────────
@@ -1322,6 +1367,8 @@ export class RoomManager {
       totalTurns,
       drawer,
       wordHint,
+      // 提示只在作画阶段、解锁后对所有人（玩家/大屏）公开；新回合自然清空
+      hint: phase === 'drawing' && turn?.hint ? turn.hint : null,
       word,
       choices: phase === 'choosing' && isDrawer && turn ? turn.choices : null,
       rerollLeft: phase === 'choosing' && isDrawer && turn ? turn.rerollLeft : null,

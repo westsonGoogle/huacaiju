@@ -159,7 +159,11 @@ async function main(): Promise<void> {
   await joinRoom(b2, codeB, '丁');
   await waitFor(() => (b1.state?.room.players.length === 2 ? true : null), 3000, 'B lobby 2');
   assert((await emitAck<OkAck>(b1.socket, 'game:start', {})).ok, 'B start');
-  await waitFor(() => (b1.state?.room.phase === 'choosing' ? true : null), 5000, 'B choosing');
+  await waitFor(
+    () => (b1.state?.room.phase === 'choosing' && b2.state?.room.phase === 'choosing' ? true : null),
+    5000,
+    'B choosing',
+  );
   const drawerB = b1.state?.you?.isDrawer ? b1 : b2;
   const choicesB = drawerB.state?.room.choices ?? [];
   assert(choicesB.length === 3, 'B drawer has 3 choices');

@@ -7,18 +7,30 @@ import {
   AVATARS,
   CHOOSE_MS,
   COLORS,
+  CUSTOM_WORD_MAX,
+  DEFAULT_CONFIG,
   DIFFICULTY_FILTER,
   DIFFICULTY_OPTIONS,
   DRAWER_GRACE_MS,
+  GAME_MODES,
   GUESS_MAX,
+  LIMITED_COLORS,
+  MAX_CUSTOM_WORDS,
   MAX_PLAYERS,
   MAX_SPECTATORS,
+  MODE_MIN_PLAYERS,
+  MODE_BONUS,
   NAME_MAX,
+  REACTION_OPTIONS,
+  RELAY_SEGMENT_MS,
   REROLL_LIMIT,
   ROUND_END_MS,
   ROUND_OPTIONS,
   STROKE_SIZES,
   TIME_OPTIONS,
+  UNDERCOVER_BONUS,
+  VOTE_OPTIONS,
+  WORD_CATEGORY_OPTIONS,
 } from '../../shared/constants';
 import { WORD_BANK, WORDS } from '../../shared/words';
 import type {
@@ -27,6 +39,7 @@ import type {
   DrawOp,
   DrawTime,
   FeedItem,
+  GameMode,
   GameResult,
   GuessAck,
   HistoryItem,
@@ -35,14 +48,20 @@ import type {
   OkAck,
   PlayerPublic,
   PlayerResult,
+  ReactionItem,
+  RelayInfo,
   RoomConfig,
   RoomState,
   Rounds,
   StatePayload,
   Stroke,
+  Team,
   TitleAward,
   Tool,
   TurnHint,
+  UndercoverReveal,
+  VoteCounts,
+  VoteTag,
   WordEntry,
   YouState,
 } from '../../shared/types';
@@ -58,6 +77,10 @@ const FEED_LIMIT = 20;
 const MIN_PLAYERS = 2;
 const GUESS_COOLDOWN_MS = 220;
 const HINT_COOLDOWN_MS = 800;
+const REACTION_COOLDOWN_MS = 450;
+const VOTE_TAGS: VoteTag[] = ['funny', 'abstract', 'favorite'];
+const REACTION_MAP = new Map(REACTION_OPTIONS.map((r) => [r.emoji, r.label]));
+const CATEGORY_SET = new Set<string>(WORD_CATEGORY_OPTIONS);
 
 const BAD_WORDS = [
   '操你', '草泥马', '傻逼', '傻b', '煞笔', '婊子', '贱人', '他妈的', '妈的', '去死',
@@ -158,6 +181,55 @@ function cloneStrokes(strokes: Stroke[]): Stroke[] {
   return strokes.map((s) => ({ ...s, pts: s.pts.map((p) => [p[0], p[1]] as [number, number]) }));
 }
 
+function cleanCustomWord(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .normalize('NFKC')
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028-\u202e]/g, '')
+    .replace(/[\s\u3000]+/g, '')
+    .trim();
+}
+
+function emptyVotes(): VoteCounts {
+  return { funny: 0, abstract: 0, favorite: 0 };
+}
+
+function isGameMode(v: unknown): v is GameMode {
+  return typeof v === 'string' && (GAME_MODES as string[]).includes(v);
+}
+
+function isVoteTag(v: unknown): v is VoteTag {
+  return typeof v === 'string' && (VOTE_TAGS as string[]).includes(v);
+}
+
+function modeStrokeLimit(mode: GameMode): number {
+  if (mode === 'oneStroke') return 1;
+  if (mode === 'threeStrokes') return 3;
+  return MAX_STROKES;
+}
+
+function modeColors(mode: GameMode): readonly string[] {
+  return mode === 'limitedColors' ? LIMITED_COLORS : COLORS;
+}
+
+/**
+ * 把玩家列表切成接力画小组：尽量 2~3 人一组（4 人拆 2+2，7 人拆 3+2+2…）。
+ * 3 人时拆成 2+1，避免一组 3 人全是画手、没人猜词。
+ */
+function makeRelayGroups(ids: string[]): string[][] {
+  if (ids.length === 3) return [[ids[0], ids[1]], [ids[2]]];
+  const rest = [...ids];
+  const groups: string[][] = [];
+  while (rest.length) {
+    let take: number;
+    if (rest.length === 4) take = 2;
+    else if (rest.length === 1) take = 1;
+    else take = Math.min(3, rest.length);
+    groups.push(rest.splice(0, take));
+  }
+  return groups;
+}
+
 // ───────────────────────── 内部数据结构 ─────────────────────────
 
 interface PlayerInternal extends PlayerPublic {
@@ -170,6 +242,11 @@ interface PlayerInternal extends PlayerPublic {
   lastGuessAt: number;
   /** 上次申请解锁提示的时间（防刷） */
   lastHintAt: number;
+  /** 上次发送快捷表情的时间（防刷） */
+  lastReactionAt: number;
+  /** 卧底模式统计 */
+  undercoverTurns: number;
+  undercoverSuccess: number;
 }
 
 interface TurnInternal {
@@ -179,6 +256,16 @@ interface TurnInternal {
   word: WordEntry | null;
   /** 看广告解锁的公开提示；新回合会重置为 null */
   hint: TurnHint | null;
+  /** 本回合接力画手 ID 列表（标准模式只有当前画手 1 个） */
+  relayIds: string[];
+  relayIndex: number;
+  relayDrawn: string[];
+  /** 当前接力棒次的截止时间；标准模式为 null */
+  segmentDeadline: number | null;
+  /** 卧底模式下本回合的卧底玩家 ID */
+  undercoverId: string | null;
+  /** roundEnd 期间每个玩家投的画作票 */
+  voters: Record<string, VoteTag>;
   drawingMs: number;
   deadline: number | null;
   paused: { remainingMs: number; resumeAt: number } | null;
@@ -195,14 +282,18 @@ interface RoomInternal {
   players: PlayerInternal[];
   hostId: string | null;
   order: string[];
-  turnQueue: string[];
+  /** 每个元素是一回合的接力画手组（标准模式长度为 1） */
+  turnQueue: string[][];
   turnIndex: number;
   history: HistoryItem[];
   lastRound: LastRound | null;
   result: GameResult | null;
   usedWords: Set<string>;
+  /** 房间自定义词库（只在本房间生效） */
+  customWords: string[];
   turn: TurnInternal | null;
   timer: NodeJS.Timeout | null;
+  relayTimer: NodeJS.Timeout | null;
 }
 
 interface SockData {
@@ -257,6 +348,12 @@ export class RoomManager {
       socket.on('room:config', (payload: unknown, ack?: unknown) =>
         this.ack(ack, () => this.setConfig(socket, payload)),
       );
+      socket.on('room:custom-add', (payload: unknown, ack?: unknown) =>
+        this.ack(ack, () => this.addCustomWord(socket, payload)),
+      );
+      socket.on('room:custom-remove', (payload: unknown, ack?: unknown) =>
+        this.ack(ack, () => this.removeCustomWord(socket, payload)),
+      );
       socket.on('game:start', (_payload: unknown, ack?: unknown) =>
         this.ack(ack, () => this.startGame(socket)),
       );
@@ -275,6 +372,12 @@ export class RoomManager {
       );
       socket.on('guess', (payload: unknown, ack?: unknown) =>
         this.ack(ack, () => this.guess(socket, payload)),
+      );
+      socket.on('game:vote', (payload: unknown, ack?: unknown) =>
+        this.ack(ack, () => this.voteArtwork(socket, payload)),
+      );
+      socket.on('reaction:send', (payload: unknown, ack?: unknown) =>
+        this.ack(ack, () => this.sendReaction(socket, payload)),
       );
       socket.on('draw:op', (payload: unknown) => this.drawOp(socket, payload));
       socket.on('disconnect', () => this.onDisconnect(socket));
@@ -340,6 +443,7 @@ export class RoomManager {
       drawTurns: 0,
       drawSuccess: 0,
       drawPoints: 0,
+      team: null,
       socketId: null,
       joinedAt: now,
       disconnectedAt: null,
@@ -347,6 +451,9 @@ export class RoomManager {
       drawGuessMs: [],
       lastGuessAt: 0,
       lastHintAt: 0,
+      lastReactionAt: 0,
+      undercoverTurns: 0,
+      undercoverSuccess: 0,
     };
   }
 
@@ -363,6 +470,7 @@ export class RoomManager {
       drawTurns: p.drawTurns,
       drawSuccess: p.drawSuccess,
       drawPoints: p.drawPoints,
+      team: p.team,
     };
   }
 
@@ -393,7 +501,7 @@ export class RoomManager {
       createdAt: now,
       updatedAt: now,
       phase: 'lobby',
-      config: { drawTime: 60, rounds: 1, difficulty: 'normal' },
+      config: { ...DEFAULT_CONFIG, categories: [] },
       players: [host],
       hostId: host.id,
       order: [],
@@ -403,8 +511,10 @@ export class RoomManager {
       lastRound: null,
       result: null,
       usedWords: new Set(),
+      customWords: [],
       turn: null,
       timer: null,
+      relayTimer: null,
     };
     this.rooms.set(code, room);
     socket.join(chan(code));
@@ -621,7 +731,53 @@ export class RoomManager {
       if (!DIFFICULTY_OPTIONS.includes(raw.difficulty as Difficulty)) fail('不支持的难度');
       next.difficulty = raw.difficulty as Difficulty;
     }
+    if (raw.mode !== undefined) {
+      if (!isGameMode(raw.mode)) fail('不支持的玩法模式');
+      next.mode = raw.mode;
+    }
+    if (raw.categories !== undefined) {
+      if (!Array.isArray(raw.categories)) fail('词库分类格式错误');
+      const picked = new Set<string>();
+      for (const v of raw.categories) {
+        if (typeof v !== 'string' || !CATEGORY_SET.has(v)) fail('不支持的词库分类');
+        picked.add(v);
+      }
+      // 固定按词库分类顺序保存，方便前端回显
+      next.categories = WORD_CATEGORY_OPTIONS.filter((c) => picked.has(c));
+    }
     room.config = next;
+    this.broadcastState(room);
+    return { ok: true };
+  }
+
+  private addCustomWord(socket: Socket, payload: unknown): OkAck {
+    const { room } = this.requireActor(socket);
+    if (room.phase !== 'lobby') fail('游戏开始后不能改自定义词库');
+    const word = cleanCustomWord(((payload ?? {}) as { word?: unknown }).word);
+    if (!word) fail('请输入要添加的词');
+    if (Array.from(word).length > CUSTOM_WORD_MAX) fail(`自定义词最多 ${CUSTOM_WORD_MAX} 个字`);
+    if (!/^[\u4e00-\u9fffA-Za-z0-9]+$/.test(word)) fail('自定义词只能包含中文、字母或数字');
+    if (hasBadWord(word)) fail('这个词不太合适，换一个吧');
+    if (room.customWords.length >= MAX_CUSTOM_WORDS) fail(`最多添加 ${MAX_CUSTOM_WORDS} 个自定义词`);
+    const norm = normalizeGuess(word);
+    if (room.customWords.some((w) => normalizeGuess(w) === norm)) fail('这个词已经在自定义词库里了');
+    if (WORD_BANK.some((e) => [e.w, ...(e.alias ?? [])].some((t) => normalizeGuess(t) === norm))) {
+      fail('公共词库里已经有这个词了，不用重复添加');
+    }
+    room.customWords.push(word);
+    this.broadcastState(room);
+    return { ok: true };
+  }
+
+  private removeCustomWord(socket: Socket, payload: unknown): OkAck {
+    const { room, player } = this.requireActor(socket);
+    if (room.phase !== 'lobby') fail('游戏开始后不能改自定义词库');
+    if (!player.isHost) fail('只有房主可以删除自定义词');
+    const word = cleanCustomWord(((payload ?? {}) as { word?: unknown }).word);
+    const norm = normalizeGuess(word);
+    const idx = room.customWords.findIndex((w) => normalizeGuess(w) === norm);
+    if (idx < 0) fail('自定义词不存在');
+    room.customWords.splice(idx, 1);
     this.broadcastState(room);
     return { ok: true };
   }
@@ -640,10 +796,21 @@ export class RoomManager {
     p.drawTurns = 0;
     p.drawSuccess = 0;
     p.drawPoints = 0;
+    p.team = null;
     p.correctMs = [];
     p.drawGuessMs = [];
     p.lastGuessAt = 0;
     p.lastHintAt = 0;
+    p.lastReactionAt = 0;
+    p.undercoverTurns = 0;
+    p.undercoverSuccess = 0;
+  }
+
+  private baseWordPool(room: RoomInternal): WordEntry[] {
+    const cats = room.config.categories;
+    return WORD_BANK.filter(
+      (x) => diffOk(x.diff, room.config.difficulty) && (cats.length === 0 || cats.includes(x.cat)),
+    );
   }
 
   private startGameInternal(room: RoomInternal): void {
@@ -651,20 +818,56 @@ export class RoomManager {
     // 大厅里掉线的玩家直接清掉
     room.players = room.players.filter((p) => p.connected);
     for (const p of room.players) {
-      // 新一局重新计算是否旁观：上一局中途进来的旁观者，如果是观战后留下的，保持旁观直到回到大厅/再来一局？「再来一局」的语义：所有在房间里的人一起玩。
+      // 新一局重新计算是否旁观：「再来一局」时所有在场的人一起玩
       p.spectator = false;
     }
     const active = room.players;
     if (active.length < MIN_PLAYERS) fail('至少需要 2 名玩家才能开局');
+    const mode = room.config.mode;
+    const minForMode = MODE_MIN_PLAYERS[mode] ?? MIN_PLAYERS;
+    if (active.length < minForMode) fail(`当前玩法至少需要 ${minForMode} 名玩家才能开局`);
     if (active.length > MAX_PLAYERS) fail(`最多 ${MAX_PLAYERS} 人`);
+    // 词池校验：当前分类 + 难度（再加上自定义词）至少能凑出 3 个候选词
+    const basePool = this.baseWordPool(room);
+    if (basePool.length + room.customWords.length < 3) {
+      fail('当前分类与难度组合下可用词太少，请调整词库设置');
+    }
     for (const p of active) this.resetStats(p);
     if (!active.some((p) => p.isHost)) {
       active[0].isHost = true;
       room.hostId = active[0].id;
     }
-    const order = shuffle(active.map((p) => p.id));
-    const queue: string[] = [];
-    for (let r = 0; r < room.config.rounds; r++) queue.push(...order);
+
+    // 红蓝对抗：洗牌后交替分队
+    if (mode === 'teamBattle') {
+      const shuffled = shuffle(active);
+      shuffled.forEach((p, i) => {
+        p.team = i % 2 === 0 ? 'red' : 'blue';
+      });
+    } else {
+      for (const p of active) p.team = null;
+    }
+
+    // 每轮出场顺序：红蓝模式按队伍交替出场；其余模式随机
+    let order: string[];
+    if (mode === 'teamBattle') {
+      const reds = shuffle(active.filter((p) => p.team === 'red')).map((p) => p.id);
+      const blues = shuffle(active.filter((p) => p.team === 'blue')).map((p) => p.id);
+      order = [];
+      const maxLen = Math.max(reds.length, blues.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (reds[i]) order.push(reds[i]);
+        if (blues[i]) order.push(blues[i]);
+      }
+    } else {
+      order = shuffle(active.map((p) => p.id));
+    }
+
+    // 接力画：每轮按 2~3 人一组切分；其它模式一人一回合
+    const roundGroups: string[][] = mode === 'relay' ? makeRelayGroups(order) : order.map((id) => [id]);
+    const queue: string[][] = [];
+    for (let r = 0; r < room.config.rounds; r++) queue.push(...roundGroups.map((g) => [...g]));
+
     room.order = order;
     room.turnQueue = queue;
     room.turnIndex = 0;
@@ -683,19 +886,35 @@ export class RoomManager {
       clearTimeout(room.timer);
       room.timer = null;
     }
+    if (room.relayTimer) {
+      clearTimeout(room.relayTimer);
+      room.relayTimer = null;
+    }
   }
 
   private pickChoices(room: RoomInternal, n: number, exclude: string[] = []): WordEntry[] {
     const banned = new Set(exclude);
-    const pool = WORD_BANK.filter((x) => diffOk(x.diff, room.config.difficulty));
+    const customPool: WordEntry[] = room.customWords.map((w) => ({ w, cat: '自定义', diff: 2 }));
+    const basePool = this.baseWordPool(room);
     const pick = (): WordEntry[] => {
       const out: WordEntry[] = [];
-      const seen = new Set<string>();
-      for (const x of shuffle(pool)) {
-        if (seen.has(x.w) || banned.has(x.w) || room.usedWords.has(x.w)) continue;
-        seen.add(x.w);
+      const have = new Set<string>();
+      const add = (x: WordEntry): boolean => {
+        if (out.length >= n) return true;
+        if (have.has(x.w) || banned.has(x.w) || room.usedWords.has(x.w)) return false;
+        have.add(x.w);
         out.push(x);
-        if (out.length >= n) break;
+        return out.length >= n;
+      };
+      // 自定义词优先：每次先抽 1 个（若还有可用的）
+      const customAvail = shuffle(customPool).filter((x) => !banned.has(x.w) && !room.usedWords.has(x.w));
+      if (customAvail.length) add(customAvail[0]);
+      for (const x of shuffle(basePool)) {
+        if (add(x)) break;
+      }
+      // 公共池不够时再用剩余自定义词补
+      for (const x of customAvail) {
+        if (add(x)) break;
       }
       return out;
     };
@@ -708,21 +927,17 @@ export class RoomManager {
     if (picked.length < n) {
       // 仍然不够（例如换一批时排除了当前词）：放宽排除条件补足
       const have = new Set(picked.map((x) => x.w));
-      for (const x of shuffle(pool)) {
-        if (have.has(x.w) || banned.has(x.w)) continue;
-        picked.push(x);
-        have.add(x.w);
-        if (picked.length >= n) break;
-      }
-    }
-    if (picked.length < n) {
-      const have = new Set(picked.map((x) => x.w));
-      for (const x of shuffle(WORDS)) {
-        if (have.has(x.w)) continue;
-        picked.push(x);
-        have.add(x.w);
-        if (picked.length >= n) break;
-      }
+      const fill = (pool: WordEntry[]): void => {
+        for (const x of shuffle(pool)) {
+          if (picked.length >= n) return;
+          if (have.has(x.w) || banned.has(x.w)) continue;
+          have.add(x.w);
+          picked.push(x);
+        }
+      };
+      fill([...customPool, ...basePool]);
+      // 最极端情况兜底：避免选词界面不足 3 个（例如分类+难度池过小）
+      if (picked.length < n) fill(WORDS);
     }
     return picked;
   }
@@ -734,10 +949,13 @@ export class RoomManager {
 
     let idx = startIdx;
     while (idx < room.turnQueue.length) {
-      const p = room.players.find((x) => x.id === room.turnQueue[idx]);
-      if (p && p.connected && !p.spectator) {
+      const group = room.turnQueue[idx];
+      const drawers = group
+        .map((id) => room.players.find((x) => x.id === id))
+        .filter((p): p is PlayerInternal => !!p && p.connected && !p.spectator);
+      if (drawers.length) {
         room.turnIndex = idx;
-        this.beginTurn(room, p);
+        this.beginTurn(room, drawers);
         return;
       }
       idx++;
@@ -746,17 +964,24 @@ export class RoomManager {
     this.finishGame(room);
   }
 
-  private beginTurn(room: RoomInternal, drawer: PlayerInternal): void {
+  private beginTurn(room: RoomInternal, drawers: PlayerInternal[]): void {
     const now = Date.now();
     const choices = this.pickChoices(room, 3);
+    const first = drawers[0];
     room.phase = 'choosing';
     room.turn = {
-      drawerId: drawer.id,
+      drawerId: first.id,
       choices,
       rerollLeft: REROLL_LIMIT,
       word: null,
       hint: null,
-      drawingMs: room.config.drawTime * 1000,
+      relayIds: drawers.map((p) => p.id),
+      relayIndex: 0,
+      relayDrawn: [],
+      segmentDeadline: null,
+      undercoverId: null,
+      voters: {},
+      drawingMs: 0,
       deadline: now + CHOOSE_MS,
       paused: null,
       strokes: [],
@@ -789,20 +1014,123 @@ export class RoomManager {
     this.startTurnAt(room, room.turnIndex);
   }
 
+  private nextRelayAfter(
+    room: RoomInternal,
+    turn: TurnInternal,
+  ): { player: PlayerInternal; index: number } | null {
+    for (let i = turn.relayIndex + 1; i < turn.relayIds.length; i++) {
+      const p = room.players.find((x) => x.id === turn.relayIds[i]);
+      if (p && p.connected && !p.spectator) return { player: p, index: i };
+    }
+    return null;
+  }
+
+  /**
+   * 接力画换棒 / 跳过：
+   * - 选词阶段第一棒掉线：交给下一位接力画手选词（候选词不变，重置 15 秒）；没人则跳过本回合
+   * - 作画阶段每一棒 10 秒结束，或当前画手掉线/离开：交给下一位；没人则结束本回合
+   */
+  private relayAdvance(room: RoomInternal): void {
+    const turn = room.turn;
+    if (!turn || (room.phase !== 'choosing' && room.phase !== 'drawing')) return;
+    const next = this.nextRelayAfter(room, turn);
+    if (room.phase === 'choosing') {
+      if (!next) {
+        this.advanceWithoutTurn(room);
+        return;
+      }
+      this.clearTimer(room);
+      turn.relayIndex = next.index;
+      turn.drawerId = next.player.id;
+      turn.deadline = Date.now() + CHOOSE_MS;
+      room.timer = setTimeout(() => {
+        room.timer = null;
+        this.autoChoose(room);
+      }, CHOOSE_MS);
+      this.broadcastState(room);
+      return;
+    }
+
+    // drawing
+    if (room.relayTimer) {
+      clearTimeout(room.relayTimer);
+      room.relayTimer = null;
+    }
+    if (!next) {
+      this.finishTurn(room, 'drawerLeft');
+      return;
+    }
+    const now = Date.now();
+    turn.relayIndex = next.index;
+    turn.drawerId = next.player.id;
+    if (!turn.relayDrawn.includes(next.player.id)) turn.relayDrawn.push(next.player.id);
+    const remainingTotal = Math.max(0, (turn.deadline ?? now) - now);
+    const seg = Math.min(RELAY_SEGMENT_MS, remainingTotal);
+    turn.segmentDeadline = now + seg;
+    const after = this.nextRelayAfter(room, turn);
+    if (after && seg < remainingTotal) {
+      room.relayTimer = setTimeout(() => {
+        room.relayTimer = null;
+        if (room.phase === 'drawing' && room.turn && !room.turn.paused) this.relayAdvance(room);
+      }, seg);
+    }
+    this.broadcastState(room);
+  }
+
   private beginDrawing(room: RoomInternal, word: WordEntry): void {
     const turn = room.turn;
     if (!turn || room.phase !== 'choosing') return;
     this.clearTimer(room);
     const now = Date.now();
+    const mode = room.config.mode;
     turn.word = word;
     room.usedWords.add(word.w);
+    turn.voters = {};
+    if (mode === 'relay') {
+      turn.drawingMs = Math.max(1, turn.relayIds.length) * RELAY_SEGMENT_MS;
+    } else {
+      turn.drawingMs = room.config.drawTime * 1000;
+    }
     turn.deadline = now + turn.drawingMs;
     turn.paused = null;
+    turn.segmentDeadline = null;
     turn.strokes = [];
     turn.feed = [];
+
+    // 卧底模式：从猜词者中随机选一名卧底（画手 / 旁观者不参与）
+    turn.undercoverId = null;
+    if (mode === 'undercover') {
+      const candidates = room.players.filter(
+        (p) => p.connected && !p.spectator && p.id !== turn.drawerId,
+      );
+      if (candidates.length) {
+        const spy = candidates[randomInt(candidates.length)];
+        turn.undercoverId = spy.id;
+        spy.undercoverTurns += 1;
+      }
+    }
+
     room.phase = 'drawing';
-    const drawer = room.players.find((p) => p.id === turn.drawerId);
-    if (drawer) drawer.drawTurns += 1;
+    if (mode === 'relay') {
+      for (const id of turn.relayIds) {
+        const p = room.players.find((x) => x.id === id);
+        if (p) p.drawTurns += 1;
+      }
+      turn.relayDrawn = [turn.drawerId];
+      turn.segmentDeadline = now + Math.min(RELAY_SEGMENT_MS, turn.drawingMs);
+      const next = this.nextRelayAfter(room, turn);
+      if (next && turn.drawingMs > RELAY_SEGMENT_MS) {
+        room.relayTimer = setTimeout(() => {
+          room.relayTimer = null;
+          if (room.phase === 'drawing' && room.turn && !room.turn.paused) this.relayAdvance(room);
+        }, RELAY_SEGMENT_MS);
+      }
+    } else {
+      const drawer = room.players.find((p) => p.id === turn.drawerId);
+      if (drawer) drawer.drawTurns += 1;
+      turn.relayDrawn = [turn.drawerId];
+    }
+
     room.timer = setTimeout(() => {
       room.timer = null;
       this.finishTurn(room, 'timeout');
@@ -849,41 +1177,85 @@ export class RoomManager {
     const word = turn.word;
     if (!word) return;
     const now = Date.now();
+    const mode = room.config.mode;
     const remainingMs = Math.max(0, (turn.deadline ?? now) - now);
     const elapsedMs = Math.max(0, turn.drawingMs - remainingMs);
-    const drawer = room.players.find((p) => p.id === turn.drawerId) ?? null;
+
+    // 本回合实际参与作画的画手（接力画可能多人，标准模式 1 人）
+    const drawnIds = mode === 'relay' ? turn.relayDrawn : [turn.drawerId];
+    const drawers = drawnIds
+      .map((id) => room.players.find((p) => p.id === id))
+      .filter((p): p is PlayerInternal => !!p);
+    const primaryDrawer =
+      drawers[0] ??
+      room.players.find((p) => p.id === turn.drawerId) ??
+      null;
 
     let points: { guesser: number; drawer: number } | null = null;
     let winnerPlayer: PlayerInternal | null = null;
+    let undercover: UndercoverReveal | null = null;
+    const bonus = MODE_BONUS[mode] ?? 0;
 
-    if (reason === 'guessed' && winner && drawer) {
+    if (reason === 'guessed' && winner && drawers.length) {
       winnerPlayer = winner;
       const remSec = Math.max(0, Math.ceil(remainingMs / 1000));
-      const gp = 100 + remSec * 2;
-      const dp = 60 + remSec;
+      const gp = 100 + remSec * 2 + bonus;
+      const dpTotal = 60 + remSec + bonus;
       winner.score += gp;
       winner.correctCount += 1;
       winner.correctMs.push(elapsedMs);
-      drawer.score += dp;
-      drawer.drawPoints += dp;
-      drawer.drawSuccess += 1;
-      drawer.drawGuessMs.push(elapsedMs);
-      points = { guesser: gp, drawer: dp };
+      // 画手分：单人全拿；接力画按参与棒次均分（余数给最后一位）
+      const k = drawers.length;
+      let distributed = 0;
+      drawers.forEach((d, i) => {
+        const share = i === k - 1 ? dpTotal - distributed : Math.floor(dpTotal / k);
+        distributed += share;
+        d.score += share;
+        d.drawPoints += share;
+        d.drawSuccess += 1;
+        d.drawGuessMs.push(elapsedMs);
+      });
+      points = { guesser: gp, drawer: dpTotal };
+    } else if (reason === 'timeout' && mode === 'undercover' && turn.undercoverId) {
+      // 卧底模式：没人猜中 → 卧底成功带偏全场
+      const spy = room.players.find((p) => p.id === turn.undercoverId);
+      if (spy) {
+        spy.score += UNDERCOVER_BONUS;
+        spy.undercoverSuccess += 1;
+        undercover = {
+          id: spy.id,
+          name: spy.name,
+          avatar: spy.avatar,
+          success: true,
+          points: UNDERCOVER_BONUS,
+        };
+      }
+    }
+    if (mode === 'undercover' && turn.undercoverId && !undercover) {
+      const spy = room.players.find((p) => p.id === turn.undercoverId);
+      if (spy) {
+        undercover = { id: spy.id, name: spy.name, avatar: spy.avatar, success: false, points: 0 };
+      }
     }
 
+    const drawerName = drawers.length
+      ? drawers.map((d) => d.name).join('、')
+      : (primaryDrawer?.name ?? '???');
     const last: LastRound = {
       turnIndex: room.turnIndex,
       word: word.w,
       wordCat: word.cat,
-      drawerId: drawer?.id ?? turn.drawerId,
-      drawerName: drawer?.name ?? '???',
-      drawerAvatar: drawer?.avatar ?? '👻',
+      drawerId: drawers[0]?.id ?? turn.drawerId,
+      drawerName,
+      drawerAvatar: drawers[0]?.avatar ?? primaryDrawer?.avatar ?? '👻',
       winnerId: winnerPlayer?.id ?? null,
       winnerName: winnerPlayer?.name ?? null,
       winnerAvatar: winnerPlayer?.avatar ?? null,
       points,
       reason,
       elapsedMs,
+      undercover,
+      votes: emptyVotes(),
     };
     room.lastRound = last;
     room.history.push({
@@ -898,11 +1270,15 @@ export class RoomManager {
       points: points ? { ...points } : null,
       elapsedMs,
       strokes: cloneStrokes(turn.strokes),
+      votes: { ...last.votes },
+      undercover,
     });
 
     room.phase = 'roundEnd';
+    turn.voters = {};
     turn.deadline = now + ROUND_END_MS;
     turn.paused = null;
+    turn.segmentDeadline = null;
     room.timer = setTimeout(() => {
       room.timer = null;
       if (room.phase !== 'roundEnd') return;
@@ -913,11 +1289,60 @@ export class RoomManager {
     this.broadcastState(room);
   }
 
+  /** 回合作画结束后的画作投票（每回合每人 1 票） */
+  private voteArtwork(socket: Socket, payload: unknown): OkAck {
+    const { room, player } = this.requireActor(socket);
+    if (room.phase !== 'roundEnd' || !room.turn || !room.lastRound) fail('现在不能投票');
+    if (player.spectator) fail('旁观中不能投票');
+    const tag = ((payload ?? {}) as { tag?: unknown }).tag;
+    if (!isVoteTag(tag)) fail('投票选项无效');
+    if (room.turn.voters[player.id]) fail('本回合你已经投过票了');
+    room.turn.voters[player.id] = tag;
+    const last = room.lastRound;
+    last.votes[tag] = (last.votes[tag] ?? 0) + 1;
+    const h = room.history[room.history.length - 1];
+    if (h && h.turnIndex === last.turnIndex) h.votes[tag] = (h.votes[tag] ?? 0) + 1;
+    this.broadcastState(room);
+    return { ok: true };
+  }
+
+  /** 画布快捷表情（玩家与大屏实时飘字） */
+  private sendReaction(socket: Socket, payload: unknown): OkAck {
+    const { room, player } = this.requireActor(socket);
+    if (room.phase !== 'choosing' && room.phase !== 'drawing' && room.phase !== 'roundEnd') {
+      fail('现在不能发送表情');
+    }
+    const emoji = String(((payload ?? {}) as { emoji?: unknown }).emoji ?? '');
+    const label = REACTION_MAP.get(emoji);
+    if (!label) fail('不支持的表情');
+    const now = Date.now();
+    if (now - player.lastReactionAt < REACTION_COOLDOWN_MS) fail('慢一点～');
+    player.lastReactionAt = now;
+    const item: ReactionItem = {
+      id: rid(4),
+      playerId: player.id,
+      name: player.name,
+      avatar: player.avatar,
+      emoji,
+      label,
+      ts: now,
+    };
+    this.io.to(chan(room.code)).emit('reaction:new', item);
+    this.io.to(watch(room.code)).emit('reaction:new', item);
+    return { ok: true };
+  }
+
   // ───────────── 画手掉线暂停 ─────────────
 
   private pauseForDrawer(room: RoomInternal): void {
     const turn = room.turn;
-    if (!turn || turn.paused) return;
+    if (!turn) return;
+    if (room.config.mode === 'relay') {
+      // 接力画不暂停：当前这一棒掉线直接交给下一位，没人可接时结束本回合
+      this.relayAdvance(room);
+      return;
+    }
+    if (turn.paused) return;
     const now = Date.now();
     const remaining = Math.max(0, (turn.deadline ?? now) - now);
     this.clearTimer(room);
@@ -934,6 +1359,7 @@ export class RoomManager {
   }
 
   private resumeIfDrawerBack(room: RoomInternal, p: PlayerInternal): void {
+    if (room.config.mode === 'relay') return;
     const turn = room.turn;
     if (!turn || !turn.paused || turn.drawerId !== p.id) return;
     if (room.phase !== 'choosing' && room.phase !== 'drawing') {
@@ -961,6 +1387,10 @@ export class RoomManager {
     if (room.phase !== 'choosing' && room.phase !== 'drawing') return;
     const turn = room.turn;
     if (!turn) return;
+    if (room.config.mode === 'relay') {
+      this.relayAdvance(room);
+      return;
+    }
     if (room.phase === 'drawing' && turn.word) {
       // 词已经选好了：当作本回合超时结束，亮出答案
       if (turn.paused) {
@@ -986,7 +1416,8 @@ export class RoomManager {
     const { room, player } = this.requireActor(socket);
     if (room.phase !== 'drawing' || !room.turn || !room.turn.word) fail('现在不能解锁提示');
     if (room.turn.paused) fail('画手掉线了，等 TA 回来');
-    if (room.turn.drawerId === player.id) fail('画手已经知道答案啦');
+    if (room.turn.relayIds.includes(player.id)) fail('画手已经知道答案啦');
+    if (room.turn.undercoverId === player.id) fail('卧底已经知道答案啦');
     if (player.spectator) fail('旁观中，下一局再一起玩');
     if (room.turn.hint) fail('本回合提示已经解锁啦');
     const now = Date.now();
@@ -1011,7 +1442,7 @@ export class RoomManager {
     const { room, player } = this.requireActor(socket);
     if (room.phase !== 'drawing' || !room.turn || !room.turn.word) fail('现在不能猜词');
     if (room.turn.paused) fail('画手掉线了，等 TA 回来');
-    if (room.turn.drawerId === player.id) fail('画手不能猜自己的词');
+    if (room.turn.relayIds.includes(player.id)) fail('画手不能猜自己的词');
     if (player.spectator) fail('旁观中，下一局再一起玩');
     const now = Date.now();
     if (now - player.lastGuessAt < GUESS_COOLDOWN_MS) fail('慢一点～');
@@ -1025,6 +1456,8 @@ export class RoomManager {
     const word = room.turn.word;
     const targets = [word.w, ...(word.alias ?? [])].map(normalizeGuess);
     const correct = targets.includes(norm);
+    // 卧底知道答案，但不能直接猜中；可以故意发错误猜测带偏大家
+    if (correct && room.turn.undercoverId === player.id) fail('你是卧底，不能直接猜中答案');
 
     const item: FeedItem = {
       id: rid(4),
@@ -1059,13 +1492,16 @@ export class RoomManager {
     const turn = room.turn;
     const op = payload as Partial<DrawOp> & { id?: unknown; color?: unknown; size?: unknown; tool?: unknown; pt?: unknown; pts?: unknown };
     if (!op || typeof op !== 'object') return;
+    const mode = room.config.mode;
+    const strokeLimit = modeStrokeLimit(mode);
+    const allowedColors = modeColors(mode);
 
     let clean: DrawOp | null = null;
 
     if (op.op === 'start') {
-      if (turn.strokes.length >= MAX_STROKES) return;
+      if (turn.strokes.length >= strokeLimit) return;
       if (typeof op.id !== 'string' || !op.id) return;
-      const color = COLORS.includes(op.color as string) ? (op.color as string) : null;
+      const color = allowedColors.includes(op.color as string) ? (op.color as string) : null;
       const size = STROKE_SIZES.includes(op.size as number) ? (op.size as number) : null;
       const tool: Tool | null = op.tool === 'eraser' ? 'eraser' : op.tool === 'pen' ? 'pen' : null;
       const pt = op.pt as unknown;
@@ -1099,10 +1535,14 @@ export class RoomManager {
       last.pts.push(...add);
       clean = { op: 'points', id: last.id, pts: add };
     } else if (op.op === 'undo') {
+      // 一笔画不允许撤销（否则可以无限重画）；三笔画允许撤销重画，但始终保持最多 3 笔
+      if (mode === 'oneStroke') return;
       if (!turn.strokes.length) return;
       turn.strokes.pop();
       clean = { op: 'undo' };
     } else if (op.op === 'clear') {
+      // 一笔画 / 三笔画不能清空重来（否则等于没有笔数限制）
+      if (mode === 'oneStroke' || mode === 'threeStrokes') return;
       if (!turn.strokes.length) return;
       turn.strokes = [];
       clean = { op: 'clear' };
@@ -1129,13 +1569,24 @@ export class RoomManager {
         a.joinedAt - b.joinedAt,
     );
     const players: PlayerResult[] = sorted.map((p, i) => ({ ...this.pub(p), rank: i + 1 }));
-    const titles = this.buildTitles(sorted);
+    const titles = this.buildTitles(sorted, room);
+    let teamScores: Record<Team, number> | null = null;
+    let winnerTeam: Team | null = null;
+    if (room.config.mode === 'teamBattle') {
+      const red = active.filter((p) => p.team === 'red').reduce((s, p) => s + p.score, 0);
+      const blue = active.filter((p) => p.team === 'blue').reduce((s, p) => s + p.score, 0);
+      teamScores = { red, blue };
+      winnerTeam = red === blue ? null : red > blue ? 'red' : 'blue';
+    }
     room.result = {
       finishedAt: Date.now(),
+      mode: room.config.mode,
       players,
       titles,
       history: room.history,
       totalTurns: room.turnQueue.length,
+      teamScores,
+      winnerTeam,
     };
     room.phase = 'gameEnd';
     room.turn = null;
@@ -1145,7 +1596,7 @@ export class RoomManager {
     this.broadcastState(room);
   }
 
-  private buildTitles(sorted: PlayerInternal[]): TitleAward[] {
+  private buildTitles(sorted: PlayerInternal[], room: RoomInternal): TitleAward[] {
     if (!sorted.length) return [];
     const used = new Set<string>();
     const pick = (cmp: (a: PlayerInternal, b: PlayerInternal) => number): PlayerInternal => {
@@ -1205,6 +1656,41 @@ export class RoomManager {
         soul,
       ),
     ];
+
+    // 卧底模式：有卧底成功带偏全场时，颁发「潜伏大师」
+    const spies = sorted.filter((p) => p.undercoverSuccess > 0);
+    if (spies.length) {
+      const spy = [...spies].sort(
+        (a, b) => b.undercoverSuccess - a.undercoverSuccess || b.score - a.score,
+      )[0];
+      titles.push(
+        award('spy', '潜伏大师', '🕵️', `当卧底成功带偏全场 ${spy.undercoverSuccess} 次`, spy),
+      );
+    }
+
+    // 画作投票称号：每回合结算时大家投出的最搞笑 / 最抽象 / 最想收藏
+    for (const opt of VOTE_OPTIONS) {
+      let best: HistoryItem | null = null;
+      let max = 0;
+      for (const h of room.history) {
+        const count = h.votes?.[opt.tag] ?? 0;
+        if (count > max) {
+          max = count;
+          best = h;
+        }
+      }
+      if (best && max > 0) {
+        titles.push({
+          key: opt.tag,
+          title: `${opt.label}画作`,
+          emoji: opt.emoji,
+          desc: `《${best.word}》拿下 ${max} 票`,
+          playerId: best.drawerId,
+          name: best.drawerName,
+          avatar: best.drawerAvatar,
+        });
+      }
+    }
     return titles;
   }
 
@@ -1214,8 +1700,9 @@ export class RoomManager {
     if (!player.isHost) fail('只有房主可以开下一局');
     const toLobby = !!(payload as { toLobby?: unknown } | null)?.toLobby;
     const remainingPlayers = room.players.filter((p) => p.connected);
-    if (!toLobby && remainingPlayers.length < MIN_PLAYERS) {
-      fail('至少需要 2 名玩家才能开局');
+    const minForMode = MODE_MIN_PLAYERS[room.config.mode] ?? MIN_PLAYERS;
+    if (!toLobby && remainingPlayers.length < minForMode) {
+      fail(`当前玩法至少需要 ${minForMode} 名玩家才能开局`);
     }
 
     this.clearTimer(room);
@@ -1309,8 +1796,11 @@ export class RoomManager {
   private buildState(room: RoomInternal, viewerId: string | null): StatePayload {
     const phase = room.phase;
     const turn = room.turn;
-    const n = room.order.length;
     const totalTurns = room.turnQueue.length;
+    const groupsPerRound = Math.max(
+      1,
+      room.config.rounds > 0 ? Math.floor(totalTurns / room.config.rounds) : totalTurns,
+    );
 
     let round = 1;
     let turnInRound = 1;
@@ -1318,24 +1808,33 @@ export class RoomManager {
     if (totalTurns > 0) {
       if (phase === 'gameEnd') {
         round = room.config.rounds;
-        turnInRound = n || 1;
+        turnInRound = groupsPerRound;
         turnIndex = totalTurns;
       } else {
         const idx = Math.min(room.turnIndex, totalTurns - 1);
-        round = Math.floor(idx / Math.max(1, n)) + 1;
-        turnInRound = (idx % Math.max(1, n)) + 1;
+        round = Math.floor(idx / groupsPerRound) + 1;
+        turnInRound = (idx % groupsPerRound) + 1;
         turnIndex = idx;
       }
     }
 
     const viewer = viewerId ? room.players.find((p) => p.id === viewerId) ?? null : null;
-    const isDrawer = !!turn && !!viewer && viewer.id === turn.drawerId;
     const inTurn = phase === 'choosing' || phase === 'drawing' || phase === 'roundEnd';
+    const isDrawer = !!turn && !!viewer && viewer.id === turn.drawerId;
+    const isRelayDrawer = !!turn && !!viewer && turn.relayIds.includes(viewer.id);
+    const isUndercover =
+      phase === 'drawing' && !!turn && !!viewer && turn.undercoverId === viewer.id;
 
     let word: string | null = null;
     if (turn?.word) {
-      if (phase === 'drawing' && isDrawer) word = turn.word.w;
-      else if (phase === 'roundEnd') word = turn.word.w;
+      if (
+        phase === 'drawing' &&
+        (isDrawer || isRelayDrawer || (room.config.mode === 'undercover' && isUndercover))
+      ) {
+        word = turn.word.w;
+      } else if (phase === 'roundEnd') {
+        word = turn.word.w;
+      }
     }
 
     let wordHint: { len: number; cat: string } | null = null;
@@ -1349,20 +1848,55 @@ export class RoomManager {
       if (d) drawer = { id: d.id, name: d.name, avatar: d.avatar };
     }
 
+    let relay: RelayInfo | null = null;
+    if (room.config.mode === 'relay' && inTurn && turn) {
+      const drawers = turn.relayIds
+        .map((id) => room.players.find((p) => p.id === id))
+        .filter((p): p is PlayerInternal => !!p)
+        .map((p) => ({ id: p.id, name: p.name, avatar: p.avatar }));
+      if (drawers.length) {
+        relay = {
+          index: turn.relayIndex,
+          count: drawers.length,
+          totalMs: phase === 'drawing' ? turn.drawingMs : drawers.length * RELAY_SEGMENT_MS,
+          segmentEndsAt:
+            phase === 'drawing' && !turn.paused ? turn.segmentDeadline : null,
+          drawers,
+        };
+      }
+    }
+
+    let teamScores: Record<Team, number> | null = null;
+    if (room.config.mode === 'teamBattle') {
+      const active = room.players.filter((p) => room.order.includes(p.id));
+      const red = active.filter((p) => p.team === 'red').reduce((s, p) => s + p.score, 0);
+      const blue = active.filter((p) => p.team === 'blue').reduce((s, p) => s + p.score, 0);
+      teamScores = { red, blue };
+    }
+
     const you: YouState | null = viewer
-      ? { id: viewer.id, isHost: viewer.isHost, isDrawer, spectator: viewer.spectator }
+      ? {
+          id: viewer.id,
+          isHost: viewer.isHost,
+          isDrawer,
+          isRelayDrawer,
+          isUndercover,
+          spectator: viewer.spectator,
+          team: viewer.team,
+          vote: phase === 'roundEnd' && turn ? (turn.voters[viewer.id] ?? null) : null,
+        }
       : null;
 
     const state: RoomState = {
       code: room.code,
       phase,
-      config: { ...room.config },
+      config: { ...room.config, categories: [...room.config.categories] },
       hostId: room.hostId,
       players: room.players.map((p) => this.pub(p)),
       round,
       totalRounds: room.config.rounds,
       turnInRound,
-      turnsPerRound: n || room.players.filter((p) => !p.spectator).length,
+      turnsPerRound: groupsPerRound,
       turnIndex,
       totalTurns,
       drawer,
@@ -1379,6 +1913,9 @@ export class RoomManager {
           : null,
       strokes: inTurn && turn ? turn.strokes : [],
       feed: inTurn && turn ? turn.feed : [],
+      relay,
+      teamScores,
+      customWords: [...room.customWords],
       lastRound: phase === 'roundEnd' ? room.lastRound : null,
       result: phase === 'gameEnd' ? room.result : null,
       serverTime: Date.now(),

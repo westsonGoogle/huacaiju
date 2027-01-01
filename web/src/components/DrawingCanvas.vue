@@ -13,9 +13,13 @@ const props = defineProps<{
   tool: Tool;
   color: string;
   size: number;
+  /** 镜像画：画布视觉左右翻转（画手反着画） */
+  mirrored?: boolean;
+  /** 本回合最多几笔；0 = 不限制 */
+  maxStrokes?: number;
 }>();
 
-const emit = defineEmits<{ (e: 'op', op: DrawOp): void }>();
+const emit = defineEmits<{ (e: 'op', op: DrawOp): void; (e: 'count', count: number): void }>();
 
 const wrapRef = ref<HTMLDivElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -97,6 +101,10 @@ function cancelLocal(): void {
   pending = [];
 }
 
+function emitCount(): void {
+  emit('count', strokes.length);
+}
+
 function reloadFromProps(): void {
   cancelLocal();
   strokes = props.strokes.map((s) => ({
@@ -104,6 +112,7 @@ function reloadFromProps(): void {
     pts: s.pts.map((p) => [p[0], p[1]] as Pt),
   }));
   redraw();
+  emitCount();
 }
 
 // ───────────── 远端操作（其他玩家 / 回放） ─────────────
@@ -130,11 +139,13 @@ function applyOp(op: DrawOp): void {
   if (op.op === 'undo') {
     strokes.pop();
     redraw();
+    emitCount();
     return;
   }
   if (op.op === 'clear') {
     strokes = [];
     redraw();
+    emitCount();
   }
 }
 
@@ -167,6 +178,7 @@ function scheduleFlush(): void {
 
 function onDown(e: PointerEvent): void {
   if (!props.editable || activePointer !== null) return;
+  if (props.maxStrokes && props.maxStrokes > 0 && strokes.length >= props.maxStrokes) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   const canvas = canvasRef.value;
   if (!canvas) return;
@@ -181,6 +193,7 @@ function onDown(e: PointerEvent): void {
   const id = `${Date.now().toString(36)}-${++seq}`;
   activeStroke = { id, color: props.color, size: props.size, tool: props.tool, pts: [pt] };
   strokes.push(activeStroke);
+  emitCount();
   drawDot(activeStroke, pt);
   pending = [];
   lastFlush = performance.now();
@@ -240,6 +253,7 @@ function undo(): void {
   if (!props.editable || !strokes.length) return;
   strokes.pop();
   redraw();
+  emitCount();
   emit('op', { op: 'undo' });
 }
 
@@ -248,6 +262,7 @@ function clear(): void {
   cancelLocal();
   strokes = [];
   redraw();
+  emitCount();
   emit('op', { op: 'clear' });
 }
 
@@ -284,7 +299,7 @@ defineExpose({ applyOp, undo, clear });
 </script>
 
 <template>
-  <div ref="wrapRef" class="drawing-canvas" :class="{ editable }">
+  <div ref="wrapRef" class="drawing-canvas" :class="{ editable, mirrored: !!mirrored }">
     <canvas
       ref="canvasRef"
       draggable="false"
@@ -324,5 +339,9 @@ defineExpose({ applyOp, undo, clear });
 }
 .drawing-canvas.editable canvas {
   cursor: crosshair;
+}
+/* 镜像画：只翻转视觉显示，画手指针坐标不翻转，所以呈现出「反着画」的效果 */
+.drawing-canvas.mirrored canvas {
+  transform: scaleX(-1);
 }
 </style>

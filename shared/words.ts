@@ -1,4 +1,5 @@
 import type { WordEntry } from './types';
+import { WORD_CATEGORY_OPTIONS } from './constants';
 
 const w = (word: string, cat: string, diff: 1 | 2 | 3, ...alias: string[]): WordEntry => ({
   w: word,
@@ -1447,34 +1448,8 @@ export const WORDS: WordEntry[] = [
   w('棉签', '医疗用品', 1),
 ];
 
-/** 分类顺序（文档 / 校验用） */
-export const WORD_CATEGORIES = [
-  '动物',
-  '植物',
-  '食物',
-  '生活用品',
-  '服饰',
-  '家居',
-  '数码家电',
-  '学习用品',
-  '乐器',
-  '玩具',
-  '运动',
-  '交通',
-  '自然',
-  '动作',
-  '活动',
-  '职业',
-  '动漫',
-  '人物',
-  '成语',
-  '故事',
-  '网络热梗',
-  '地点',
-  '地标',
-  '游乐',
-  '医疗用品',
-] as const;
+/** 分类顺序（文档 / 校验用；定义在 constants.ts，避免前端为了分类列表打包整个词库） */
+export const WORD_CATEGORIES = WORD_CATEGORY_OPTIONS;
 
 // 运行时保护：去重（保留首次出现）
 const seen = new Set<string>();

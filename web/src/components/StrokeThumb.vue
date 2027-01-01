@@ -3,7 +3,10 @@ import { onMounted, ref, watch } from 'vue';
 import type { Stroke } from '../../../shared/types';
 import { renderStrokes } from '../lib/render';
 
-const props = withDefaults(defineProps<{ strokes: Stroke[]; res?: number }>(), { res: 480 });
+const props = withDefaults(defineProps<{ strokes: Stroke[]; res?: number; mirrored?: boolean }>(), {
+  res: 480,
+  mirrored: false,
+});
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
 function draw(): void {
@@ -11,11 +14,11 @@ function draw(): void {
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  renderStrokes(ctx, props.strokes, canvas.width, canvas.height);
+  renderStrokes(ctx, props.strokes, canvas.width, canvas.height, props.mirrored);
 }
 
 onMounted(draw);
-watch(() => props.strokes, draw);
+watch(() => [props.strokes, props.mirrored] as const, draw);
 </script>
 
 <template>

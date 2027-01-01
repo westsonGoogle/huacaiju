@@ -18,8 +18,11 @@
     "sim:edge": "tsx scripts/simulate-edge.ts",
     "sim:fixes": "tsx scripts/simulate-fixes.ts",
     "sim:hint": "tsx scripts/simulate-hint.ts",
+    "sim:features": "tsx scripts/simulate-features.ts",
     "ui:check": "node scripts/ui-check.mjs",
     "ui:hint": "node scripts/ui-hint-check.mjs",
+    "ui:features": "node scripts/ui-features-check.mjs",
+    "ui:modes": "node scripts/ui-modes-check.mjs",
     "typecheck": "tsc -p server/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit",
     "check:words": "tsx scripts/check-words.ts"
   },

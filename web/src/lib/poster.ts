@@ -51,6 +51,7 @@ function drawingCard(
   y: number,
   w: number,
   h: number,
+  mirrored = false,
 ): void {
   ctx.save();
   // 卡片
@@ -75,7 +76,7 @@ function drawingCard(
   off.width = 640;
   off.height = 480;
   const octx = off.getContext('2d');
-  if (octx) renderStrokes(octx, item.strokes, 640, 480);
+  if (octx) renderStrokes(octx, item.strokes, 640, 480, mirrored);
 
   ctx.save();
   rr(ctx, imgX, imgY, imgW, imgH, 10);
@@ -113,7 +114,12 @@ function maxWidthWith(ctx: CanvasRenderingContext2D, total: number, suffixFn: ()
   return Math.max(60, total - suffix - 8);
 }
 
-export async function buildPoster(result: GameResult, code: string, homeUrlStr: string): Promise<Blob> {
+export async function buildPoster(
+  result: GameResult,
+  code: string,
+  homeUrlStr: string,
+  mirrored = false,
+): Promise<Blob> {
   try {
     await Promise.all([
       document.fonts.load(`64px ${DISPLAY}`),
@@ -267,10 +273,10 @@ export async function buildPoster(result: GameResult, code: string, homeUrlStr: 
   ctx.fillText('每幅都是现场真迹', 198, 671);
 
   if (gallery.length === 2) {
-    drawingCard(ctx, gallery[0], 36, 690, 328, 280);
-    drawingCard(ctx, gallery[1], 386, 690, 328, 280);
+    drawingCard(ctx, gallery[0], 36, 690, 328, 280, mirrored);
+    drawingCard(ctx, gallery[1], 386, 690, 328, 280, mirrored);
   } else if (gallery.length === 1) {
-    drawingCard(ctx, gallery[0], 211, 690, 328, 280);
+    drawingCard(ctx, gallery[0], 211, 690, 328, 280, mirrored);
   }
 
   // ── 页脚 ──

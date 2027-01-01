@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { COLORS, GUESS_MAX, STROKE_SIZES } from '../../../shared/constants';
-import type { DrawOp, FeedItem, RoomState, Tool, YouState } from '../../../shared/types';
+import {
+  COLORS,
+  GUESS_MAX,
+  LIMITED_COLORS,
+  REACTION_OPTIONS,
+  STROKE_SIZES,
+  UNDERCOVER_BONUS,
+  VOTE_OPTIONS,
+} from '../../../shared/constants';
+import type { DrawOp, FeedItem, ReactionItem, RoomState, Tool, VoteTag, YouState } from '../../../shared/types';
 import BrandLogo from './BrandLogo.vue';
 import DrawingCanvas from './DrawingCanvas.vue';
 import TimerRing from './TimerRing.vue';
@@ -16,6 +24,7 @@ const props = defineProps<{
   now: number;
   reloadNonce: number;
   hintBusy?: boolean;
+  reactions?: (ReactionItem & { left: number })[];
 }>();
 
 const emit = defineEmits<{
@@ -24,6 +33,8 @@ const emit = defineEmits<{
   (e: 'op', op: DrawOp): void;
   (e: 'guess', text: string): void;
   (e: 'request-hint'): void;
+  (e: 'vote', tag: VoteTag): void;
+  (e: 'react', emoji: string): void;
   (e: 'leave'): void;
 }>();
 
@@ -33,17 +44,29 @@ const tool = ref<Tool>('pen');
 const color = ref(COLORS[0]);
 const size = ref(STROKE_SIZES[1]);
 const guessText = ref('');
+const localStrokes = ref(0);
 
 const phase = computed(() => props.room.phase);
+const mode = computed(() => props.room.config.mode);
 const isDrawer = computed(() => props.you.isDrawer);
+const isRelayDrawer = computed(() => props.you.isRelayDrawer);
+const isRelayWaiting = computed(() => phase.value === 'drawing' && isRelayDrawer.value && !isDrawer.value);
+const isUndercover = computed(() => props.you.isUndercover);
 const isSpectator = computed(() => props.you.spectator);
 const drawer = computed(() => props.room.drawer);
 const lastRound = computed(() => props.room.lastRound);
 const hint = computed(() => props.room.hint);
+const relay = computed(() => props.room.relay);
+const reactionsList = computed(() => props.reactions ?? []);
 const myScore = computed(() => props.room.players.find((p) => p.id === props.you.id)?.score ?? 0);
 
 const activePlayers = computed(() => props.room.players.filter((p) => !p.spectator));
 const sortedPlayers = computed(() => [...activePlayers.value].sort((a, b) => b.score - a.score));
+const palette = computed(() => (mode.value === 'limitedColors' ? LIMITED_COLORS : COLORS));
+const strokeLimit = computed(() => (mode.value === 'oneStroke' ? 1 : mode.value === 'threeStrokes' ? 3 : 0));
+const strokesLeft = computed(() =>
+  strokeLimit.value > 0 ? Math.max(0, strokeLimit.value - localStrokes.value) : null,
+);
 
 const canDraw = computed(
   () => isDrawer.value && phase.value === 'drawing' && props.connected && !props.room.paused,
@@ -52,10 +75,21 @@ const canGuess = computed(
   () =>
     phase.value === 'drawing' &&
     !isDrawer.value &&
+    !isRelayDrawer.value &&
     !isSpectator.value &&
     !props.room.paused &&
     props.connected,
 );
+// 盲画：画手在前段看不到画布，最后 10 秒揭晓
+const blindHidden = computed(
+  () => mode.value === 'blind' && isDrawer.value && phase.value === 'drawing' && props.remainingMs > 10_000,
+);
+const blindLeftSec = computed(() => Math.max(0, Math.ceil((props.remainingMs - 10_000) / 1000)));
+// 接力画：总时长取 relay.totalMs（由服务端按棒次计算）
+const turnTimerTotal = computed(() => {
+  if (phase.value === 'drawing' && relay.value) return relay.value.totalMs;
+  return props.totalMs;
+});
 
 const reloadKey = computed(() => `${props.room.turnIndex}:${props.reloadNonce}`);
 
@@ -119,6 +153,7 @@ defineExpose({ applyOp });
       <div class="play-meta">
         <span class="chip chip-plain">第 {{ room.round }}/{{ room.totalRounds }} 轮</span>
         <span class="chip chip-yellow">回合 {{ Math.min(room.turnIndex + 1, room.totalTurns) }}/{{ room.totalTurns }}</span>
+        <span v-if="relay" class="chip chip-plain">🤝 接力 {{ relay.index + 1 }}/{{ relay.count }}</span>
       </div>
       <button type="button" class="leave-btn" aria-label="退出房间" @click="emit('leave')">✕</button>
     </header>
@@ -128,12 +163,19 @@ defineExpose({ applyOp });
         v-for="p in activePlayers"
         :key="p.id"
         class="score-chip"
-        :class="{ me: p.id === you.id, drawer: p.id === drawer?.id, off: !p.connected }"
+        :class="{ me: p.id === you.id, drawer: p.id === drawer?.id, off: !p.connected, [`team-${p.team}`]: !!p.team }"
       >
+        <i v-if="p.team" class="team-dot" :class="p.team" aria-hidden="true"></i>
         <span class="sc-av">{{ p.avatar }}</span>
         <span class="sc-name">{{ p.name }}<em v-if="p.id === you.id">你</em></span>
         <b class="sc-score">{{ p.score }}</b>
       </div>
+    </div>
+
+    <div v-if="room.teamScores" class="team-score-bar" aria-label="红蓝队总分">
+      <span class="team-total red">🔴 红队 <b>{{ room.teamScores.red }}</b></span>
+      <span class="team-vs">VS</span>
+      <span class="team-total blue">🔵 蓝队 <b>{{ room.teamScores.blue }}</b></span>
     </div>
 
     <main class="stage">
@@ -150,8 +192,12 @@ defineExpose({ applyOp });
                     : '正在选词'
                   : phase === 'drawing'
                     ? isDrawer
-                      ? '正在作画'
-                      : '正在画'
+                      ? relay
+                        ? '接力作画中'
+                        : '正在作画'
+                      : isRelayWaiting
+                        ? '等待接棒'
+                        : '正在画'
                     : '本回合结束'
               }}
             </small>
@@ -163,7 +209,9 @@ defineExpose({ applyOp });
             <span class="hint-plain">{{ isDrawer ? '选一个词开画' : '等画手选好词…' }}</span>
           </template>
           <template v-else-if="phase === 'drawing'">
-            <span v-if="isDrawer" class="word-chip">你要画：<b class="display">{{ room.word }}</b></span>
+            <span v-if="isDrawer || isRelayWaiting" class="word-chip">
+              {{ isDrawer ? (relay ? '本棒你要画：' : '你要画：') : '本棒题目：' }}<b class="display">{{ room.word }}</b>
+            </span>
             <span v-else class="hint-chip">猜一猜 · {{ room.wordHint?.cat }} · {{ room.wordHint?.len }} 个字</span>
           </template>
           <template v-else>
@@ -171,7 +219,7 @@ defineExpose({ applyOp });
           </template>
         </div>
 
-        <TimerRing :remaining-ms="remainingMs" :total-ms="totalMs" :size="54" />
+        <TimerRing :remaining-ms="remainingMs" :total-ms="turnTimerTotal" :size="54" />
       </div>
 
       <div class="canvas-shell">
@@ -184,8 +232,37 @@ defineExpose({ applyOp });
           :tool="tool"
           :color="color"
           :size="size"
+          :mirrored="mode === 'mirror'"
+          :max-strokes="strokeLimit"
           @op="emit('op', $event)"
+          @count="localStrokes = $event"
         />
+
+        <!-- 接力画：当前棒次横幅 -->
+        <div v-if="relay && (phase === 'drawing' || phase === 'choosing')" class="relay-banner">
+          🤝 接力画 第 {{ relay.index + 1 }}/{{ relay.count }} 棒 ·
+          {{ phase === 'choosing' ? `${drawer?.name} 选词` : `当前画手 ${drawer?.name}` }}
+        </div>
+
+        <!-- 盲画：画手前段看不到画布 -->
+        <div v-if="blindHidden" class="blind-cover" aria-hidden="true">
+          <div class="blind-emoji">🙈</div>
+          <b>盲画模式</b>
+          <small>前段看不到画布，最后 10 秒揭晓<br />还有 {{ blindLeftSec }} 秒</small>
+        </div>
+
+        <!-- 快捷表情飘字 -->
+        <div v-if="reactionsList.length" class="reaction-layer" aria-hidden="true">
+          <span
+            v-for="r in reactionsList"
+            :key="r.id"
+            class="reaction-bubble"
+            :style="{ left: `${r.left}%` }"
+          >
+            <em>{{ r.emoji }}</em>
+            <small>{{ r.name }}</small>
+          </span>
+        </div>
 
         <!-- 选词：画手 -->
         <div v-if="phase === 'choosing' && isDrawer" class="overlay choose-overlay">
@@ -265,7 +342,13 @@ defineExpose({ applyOp });
             <div class="re-word display">「{{ lastRound.word }}」</div>
             <div class="re-sub">下一位画手准备</div>
           </template>
-          <div class="re-next">下一回合马上开始…</div>
+          <div v-if="lastRound.undercover" class="re-undercover" :class="{ success: lastRound.undercover.success }">
+            🕵️ 卧底：{{ lastRound.undercover.avatar }} {{ lastRound.undercover.name }} ·
+            {{ lastRound.undercover.success
+              ? `成功带偏全场 +${lastRound.undercover.points}`
+              : '被猜中了，没得逞' }}
+          </div>
+          <div class="re-next">马上进入下一回合…</div>
         </div>
 
         <!-- 画手看到的弹幕 -->
@@ -280,7 +363,7 @@ defineExpose({ applyOp });
             <div class="tool-row">
               <div class="swatches">
                 <button
-                  v-for="c in COLORS"
+                  v-for="c in palette"
                   :key="c"
                   type="button"
                   class="swatch"
@@ -291,7 +374,15 @@ defineExpose({ applyOp });
                 ></button>
               </div>
               <span class="tool-sep"></span>
-              <button type="button" class="tool-btn" :class="{ active: tool === 'eraser' }" @click="pickEraser">🧽 橡皮</button>
+              <button
+                v-if="mode !== 'oneStroke' && mode !== 'threeStrokes'"
+                type="button"
+                class="tool-btn"
+                :class="{ active: tool === 'eraser' }"
+                @click="pickEraser"
+              >
+                🧽 橡皮
+              </button>
             </div>
             <div class="tool-row second">
               <div class="sizes">
@@ -307,17 +398,41 @@ defineExpose({ applyOp });
                   <i :style="{ width: `${Math.max(5, s * 0.85)}px`, height: `${Math.max(5, s * 0.85)}px` }"></i>
                 </button>
               </div>
+              <span v-if="strokeLimit" class="stroke-left" :class="{ out: strokesLeft === 0 }">
+                {{ strokesLeft && strokesLeft > 0 ? `还能画 ${strokesLeft} 笔` : '笔数用完了' }}
+              </span>
               <span class="tool-sep"></span>
-              <button type="button" class="tool-btn" @click="undo">↩ 撤销</button>
-              <button type="button" class="tool-btn danger" @click="clearCanvas">🗑 清空</button>
+              <button v-if="mode !== 'oneStroke'" type="button" class="tool-btn" @click="undo">↩ 撤销</button>
+              <button
+                v-if="mode !== 'oneStroke' && mode !== 'threeStrokes'"
+                type="button"
+                class="tool-btn danger"
+                @click="clearCanvas"
+              >
+                🗑 清空
+              </button>
             </div>
           </div>
-          <p class="rule-tip">✍️ 不能写字 / 数字，不能说话或比口型</p>
+          <p class="rule-tip">
+            <template v-if="mode === 'oneStroke'">✍️ 一笔画：只能落笔一次，不能撤销、清空或换橡皮</template>
+            <template v-else-if="mode === 'threeStrokes'">✍️ 三笔画：最多 3 笔，可撤销；不能清空重来</template>
+            <template v-else-if="mode === 'blind'">🙈 盲画：前段看不到画布，最后 10 秒揭晓</template>
+            <template v-else-if="mode === 'mirror'">🪞 镜像画：画布左右翻转，反着画就对了</template>
+            <template v-else>✍️ 不能写字 / 数字，不能说话或比口型</template>
+          </p>
+        </template>
+
+        <template v-else-if="phase === 'drawing' && isRelayWaiting">
+          <div class="relay-wait-bar">
+            🤝 你是接力画手，等 <b>{{ drawer?.name }}</b> 画完交棒
+            <small>下一棒就是你 · 题目：{{ room.word }}</small>
+          </div>
+          <p class="rule-tip">接力棒次会自动轮换，轮到你时就能直接接着画</p>
         </template>
 
         <template v-else-if="phase === 'drawing' && !isDrawer">
           <!-- 看广告解锁的公开提示（拼音首字母，不直接给答案） -->
-          <div v-if="hint" class="hint-bar">
+          <div v-if="hint && !isUndercover" class="hint-bar">
             <span class="hint-ico" aria-hidden="true">💡</span>
             <div class="hint-body">
               <b>{{ hint.label }}：<span class="hint-letters">{{ hint.text }}</span></b>
@@ -327,6 +442,9 @@ defineExpose({ applyOp });
 
           <div v-if="isSpectator" class="spectator-bar">👀 旁观中 · 下一局开始时自动上场</div>
           <template v-else>
+            <div v-if="isUndercover" class="undercover-bar">
+              🕵️ 你是卧底：答案《{{ room.word }}》不能直接猜中，用错误猜测把大家带偏！
+            </div>
             <div v-if="feedTail.length" class="guess-feed">
               <span
                 v-for="f in feedTail"
@@ -343,7 +461,7 @@ defineExpose({ applyOp });
                 class="field guess-input"
                 type="text"
                 :maxlength="GUESS_MAX"
-                placeholder="你猜是什么？输入后抢答"
+                :placeholder="isUndercover ? '你是卧底：发错误猜测带偏大家' : '你猜是什么？输入后抢答'"
                 enterkeyhint="send"
                 autocomplete="off"
                 autocapitalize="off"
@@ -355,7 +473,7 @@ defineExpose({ applyOp });
               </button>
             </form>
             <button
-              v-if="!hint"
+              v-if="!hint && !isUndercover"
               type="button"
               class="hint-btn"
               :disabled="!canGuess || !!hintBusy"
@@ -369,6 +487,7 @@ defineExpose({ applyOp });
             </button>
             <p v-if="room.paused" class="rule-tip warn">画手掉线了，等他回来再猜</p>
             <p v-else-if="!connected" class="rule-tip warn">网络断开，重连中…</p>
+            <p v-else-if="isUndercover" class="rule-tip">🕵️ 别直接输入答案（会被拒绝）；没人猜中你就能拿 {{ UNDERCOVER_BONUS }} 分</p>
             <p v-else class="rule-tip">⚡ 第一个猜中的人得分最高，答对就结束本回合</p>
           </template>
         </template>
@@ -380,9 +499,47 @@ defineExpose({ applyOp });
         </template>
 
         <template v-else>
-          <p class="rule-tip center">🎉 本回合结束，马上进入下一回合</p>
+          <!-- 每回合画作投票 -->
+          <div v-if="lastRound" class="vote-box">
+            <p class="vote-title">🖼️ 这幅画怎么样？投一票</p>
+            <div class="vote-row">
+              <button
+                v-for="v in VOTE_OPTIONS"
+                :key="v.tag"
+                type="button"
+                class="vote-btn"
+                :class="{ active: you.vote === v.tag }"
+                :disabled="!connected || !!you.vote || you.spectator"
+                @click="emit('vote', v.tag)"
+              >
+                <span class="vote-emoji">{{ v.emoji }}</span>
+                <b>{{ v.label }}</b>
+                <em>{{ lastRound.votes?.[v.tag] ?? 0 }}</em>
+              </button>
+            </div>
+            <p class="rule-tip center">
+              {{ you.spectator ? '旁观中，看大家投票' : you.vote ? '已投票，马上进入下一回合…' : '每人 1 票，结算后会评出画作称号' }}
+            </p>
+          </div>
+          <p v-else class="rule-tip center">🎉 本回合结束，马上进入下一回合</p>
         </template>
       </div>
+
+      <div v-if="connected" class="reaction-bar" aria-label="快捷表情互动">
+        <span class="reaction-label">互动</span>
+        <button
+          v-for="r in REACTION_OPTIONS"
+          :key="r.emoji"
+          type="button"
+          class="reaction-btn"
+          :title="r.label"
+          :aria-label="r.label"
+          @click="emit('react', r.emoji)"
+        >
+          {{ r.emoji }}
+        </button>
+      </div>
+
     </main>
 
     <div class="sr-only" aria-live="polite">
@@ -908,6 +1065,249 @@ defineExpose({ applyOp });
   font-weight: 800;
   font-size: 14px;
 }
+
+/* ── 队伍 / 接力 / 盲画 / 表情 / 卧底 / 投票 ── */
+.play-meta { flex-wrap: wrap; justify-content: flex-end; }
+.team-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink);
+}
+.team-dot.red { background: #ff5a3c; }
+.team-dot.blue { background: #2b7fff; }
+.score-chip.team-red { background: #ffe8e3; }
+.score-chip.team-blue { background: #e3ecff; }
+.score-chip.team-red.me { background: #ffd4ca; }
+.score-chip.team-blue.me { background: #cddcff; }
+.team-score-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 2px 2px 0 var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+}
+.team-total.red { color: #c92a2a; }
+.team-total.blue { color: #1c4ed8; }
+.team-total b { font-family: var(--font-display); font-size: 18px; font-weight: 400; margin-left: 2px; }
+.team-vs { color: var(--ink-soft); font-size: 11px; }
+
+.relay-banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: 92%;
+  padding: 4px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 2px 2px 0 var(--ink);
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.blind-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border-radius: 18px;
+  background: repeating-linear-gradient(135deg, #fff8e7 0 14px, #ffecc4 14px 28px);
+  border: 2.5px dashed var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+  padding: 14px;
+  pointer-events: none;
+}
+.blind-emoji { font-size: 38px; line-height: 1; }
+.blind-cover b { font-size: 18px; font-weight: 900; }
+.blind-cover small { font-size: 12px; font-weight: 700; color: var(--ink-soft); line-height: 1.5; }
+
+.reaction-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  overflow: hidden;
+  pointer-events: none;
+}
+.reaction-bubble {
+  position: absolute;
+  bottom: 14%;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  animation: reaction-float 2.2s ease-out forwards;
+  will-change: transform, opacity;
+}
+.reaction-bubble em {
+  font-style: normal;
+  font-size: 32px;
+  line-height: 1;
+  filter: drop-shadow(1.5px 1.5px 0 #fff) drop-shadow(-1px -1px 0 #fff);
+}
+.reaction-bubble small {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(33, 28, 23, 0.78);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+@keyframes reaction-float {
+  0% { transform: translate(-50%, 10px) scale(0.6); opacity: 0; }
+  15% { transform: translate(-50%, -10px) scale(1.08); opacity: 1; }
+  100% { transform: translate(-50%, -150px) scale(1); opacity: 0; }
+}
+
+.reaction-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0 4px;
+}
+.reaction-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  margin-right: 2px;
+}
+.reaction-btn {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  line-height: 1;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 1.5px 1.5px 0 var(--ink);
+  transition: transform 0.08s ease, background 0.12s ease;
+}
+.reaction-btn:hover { background: var(--yellow); }
+.reaction-btn:active { transform: translate(1.5px, 1.5px) scale(1.05); box-shadow: none; }
+
+.stroke-left {
+  flex: none;
+  padding: 3px 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: #fff3c4;
+  font-size: 11px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.stroke-left.out { background: #ffe1db; color: var(--coral); }
+
+.relay-wait-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 2.5px dashed var(--ink);
+  border-radius: 16px;
+  background: #e8f1ff;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 800;
+}
+.relay-wait-bar small { font-size: 11px; font-weight: 700; color: var(--ink-soft); }
+
+.undercover-bar {
+  margin-bottom: 7px;
+  padding: 8px 12px;
+  border: 2.5px solid var(--ink);
+  border-radius: 14px;
+  background: #e4dcff;
+  box-shadow: 2px 2px 0 var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.45;
+  text-align: center;
+  animation: pop-in 0.2s ease both;
+}
+.re-undercover {
+  padding: 4px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+}
+.re-undercover.success { background: #e4dcff; }
+
+.vote-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px 7px;
+  border: 2.5px solid var(--ink);
+  border-radius: 16px;
+  background: var(--paper-2);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.vote-title {
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 900;
+}
+.vote-row { display: flex; gap: 6px; }
+.vote-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 6px 4px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  transition: transform 0.08s ease, background 0.12s ease;
+}
+.vote-btn .vote-emoji { font-size: 15px; line-height: 1; }
+.vote-btn b { font-weight: 800; overflow: hidden; text-overflow: ellipsis; }
+.vote-btn em {
+  font-style: normal;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(33, 28, 23, 0.08);
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.vote-btn.active { background: var(--yellow); box-shadow: 2px 2px 0 var(--ink); }
+.vote-btn:disabled { opacity: 0.65; }
+.vote-btn.active:disabled { opacity: 1; }
+.vote-box .rule-tip { margin-top: 0; }
 
 @media (max-width: 370px) {
   .stage-head { gap: 4px; }

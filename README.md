@@ -17,10 +17,18 @@
 
 - **建房 / 扫码进房**：4 位房间号（只用 1–9，好念不打岔）+ 二维码 + 复制邀请链接；昵称 + emoji 头像，无需注册
 - **2–16 人实时对局**：房主可设 **每回合 45/60/90 秒**、**每人画 1/2/3 轮**、**难度 简单/普通/困难/混合**
+- **词库控制**：25 个分类可多选（只玩热梗/动漫/食物…）；**房间自定义词库**（大厅所有人可加，最多 10 个、每个最多 6 字、仅本房间生效、优先出题，拦截公共词重复与敏感词，房主可删）
+- **9 种玩法模式**（房主大厅单选）：
+  - 标准 / 一笔画（只能落笔一次，+20）/ 三笔画（最多 3 笔，可撤销，+10）/ 限色（只用 3 色，+5）/ 镜像画（画布左右翻转、反着画，+10）/ 盲画（画手前段看不到画布、最后 10 秒揭晓，+15）
+  - 接力画（至少 3 人，2–3 人一组、每人 10 秒自动交棒，接力画手不能猜/不能解锁提示；3 人按 2+1 分组）
+  - 卧底模式（至少 3 人，每回合随机一名猜词者当卧底：能看到答案但不能直接猜中，可用错误猜测带偏；没人猜中卧底 +80，回合结束揭晓）
+  - 红蓝对抗（至少 4 人，随机分成红蓝两队、轮流派画手，队伍总分决胜）
 - **完整回合流程**：画手 3 选 1（可「换一批」1 次，15 秒不选自动选第一个）→ 限时作画 → 其他人打字抢答 → 揭晓 → 下一位
+- **现场互动**：画布快捷表情（😂👏❓🔥😵💩）实时飘字，大屏同步；每回合结算时给画作投一票（最搞笑 / 最抽象 / 最想收藏），结算自动评出对应画作称号
 - **画板**：8 色、3 档笔粗、橡皮、撤销、清空；笔画实时同步给所有玩家和大屏；断线重连自动回放快照
 - **计分**：第一个猜中：`100 + 剩余秒数 × 2`；画手：`60 + 剩余秒数 × 1`；超时无人猜中双方不得分
-- **结算**：领奖台、4 个称号（画猜之王 / 读心术大师 / 神笔马良 / 灵魂画手）、完整排名、**灵魂画廊**（点开看大图）
+- **结算**：领奖台/红蓝队总分、称号（画猜之王 / 读心术大师 / 神笔马良 / 灵魂画手，另按本局情况评出潜伏大师、最搞笑画作、最抽象画作、最想收藏画作）、完整排名、**灵魂画廊**（点开看大图，支持 **▶ 重放笔迹** 动画回放）
+- **我的画猜档案**：本机记录对局数、胜场、胜率、最高分、猜中/画中次数和 8 个称号的收集次数（只存当前浏览器）
 - **一键保存战报图**：PNG 长图，含排名、称号、两幅画作、房间号和二维码
 - **大屏模式** `/screen`：大画布 + 计时环 + 实时比分 + 现场弹幕 + 扫码牌；结算页展示领奖台与全部画作
 - **弱网 / 掉线兜底**：画手掉线暂停并保留剩余时间，20 秒不回来自动跳过；房主掉线自动移交；中途可进「旁观席」，下一局自动上场
@@ -151,15 +159,15 @@ docker compose up -d --build
 ├── server/
 │   └── src/
 │       ├── index.ts        # Express + Socket.IO + 静态托管 + /api/config
-│       ├── roomManager.ts  # 房间/回合状态机、计分、暂停重连、结果落盘、看广告解锁提示
+│       ├── roomManager.ts  # 房间/回合状态机、计分、暂停重连、9 种模式、自定义词、投票、表情、落盘、提示
 │       └── hint.ts         # 拼音首字母提示生成（pinyin-pro）
 ├── web/
 │   ├── index.html
 │   ├── vite.config.ts
 │   └── src/
-│       ├── views/          # Home / Join / Room / Screen
-│       ├── components/     # LobbyPanel、PlayPanel、ResultsPanel、DrawingCanvas、QrPanel、RewardAdHost、TimerRing …
-│       ├── lib/            # socket、profile、poster（战报图）、render（笔画回放）、publicOrigin、ads（激励广告适配层）
+│       ├── views/          # Home（含我的画猜档案）/ Join / Room / Screen
+│       ├── components/     # LobbyPanel、PlayPanel、ResultsPanel、DrawingCanvas、ReplayCanvas、QrPanel、RewardAdHost、TimerRing …
+│       ├── lib/            # socket、profile（凭证+档案统计）、poster（战报图）、render（笔画回放/镜像）、publicOrigin、ads（激励广告适配层）
 │       └── styles/main.css
 ├── scripts/
 │   ├── check-words.ts      # 词库校验（重词/别名冲突/分类/难度池/提示校验）
@@ -167,8 +175,11 @@ docker compose up -d --build
 │   ├── simulate-edge.ts    # 掉线暂停/重连/旁观/跳过/回大厅
 │   ├── simulate-fixes.ts   # 大屏切房隔离、困难词池、旁观者接任房主等回归
 │   ├── simulate-hint.ts    # 看广告解锁提示的服务端回归
+│   ├── simulate-features.ts # 分类/自定义词/表情/变体/接力/卧底/投票/红蓝对抗回归
 │   ├── ui-check.mjs        # Playwright + 系统 Chrome 真实 UI 走查 + 截图
-│   └── ui-hint-check.mjs   # 模拟广告 → 解锁提示的 UI 走查
+│   ├── ui-hint-check.mjs   # 模拟广告 → 解锁提示的 UI 走查
+│   ├── ui-features-check.mjs # 档案/大厅自定义词/表情/投票/回放/结算的 UI 走查
+│   └── ui-modes-check.mjs  # 一笔画/限色/镜像/盲画/接力/卧底/红蓝对抗 UI 走查
 ├── docs/                   # 既有方案文档 + screenshots 实机截图
 ├── Dockerfile / docker-compose.yml
 └── README.md
@@ -205,15 +216,18 @@ SIM_URL=http://localhost:3010 npm run sim        # 3 客户端完整对局（选
 SIM_URL=http://localhost:3010 npm run sim:edge   # 画手掉线暂停/重连、旁观者、20s 跳过、回大厅（约 30s）
 SIM_URL=http://localhost:3010 npm run sim:fixes  # 大屏切房/困难词池/非法建房/旁观者房主回归
 SIM_URL=http://localhost:3010 npm run sim:hint   # 看广告解锁提示（身份/阶段/同步/重置）回归
+SIM_URL=http://localhost:3010 npm run sim:features # 分类/自定义词/表情/变体/接力/卧底/投票/红蓝对抗（约 1 分钟）
 
 # 需要本机装有 Google Chrome：
 UI_URL=http://localhost:3010 npm run ui:check     # 4 个浏览器页真实走完一局并输出 docs/screenshots/*.png
 UI_URL=http://localhost:3010 npm run ui:hint      # 模拟广告 → 拼音首字母提示的 UI 走查（约 15s）
+UI_URL=http://localhost:3010 npm run ui:features  # 档案/自定义词/表情/投票/回放/结算的 UI 走查（约 1 分钟）
+UI_URL=http://localhost:3010 npm run ui:modes     # 一笔画/限色/镜像/盲画/接力/卧底/红蓝对抗 UI 走查（约 2–4 分钟）
 
 npm run typecheck                                 # 服务端 tsc + 前端 vue-tsc
 ```
 
-最近一次结果：`check-words.ts` ✅（1374 词 / 25 分类）、`simulate.ts` ✅、`simulate-edge.ts` ✅、`simulate-fixes.ts` ✅、`simulate-hint.ts` ✅、`ui-check.mjs` ✅、`ui-hint-check.mjs` ✅（0 浏览器报错）。
+最近一次结果：`check-words.ts` ✅（1374 词 / 25 分类）、`simulate.ts` ✅、`simulate-edge.ts` ✅、`simulate-fixes.ts` ✅、`simulate-hint.ts` ✅、`simulate-features.ts` ✅、`ui-check.mjs` ✅、`ui-hint-check.mjs` ✅、`ui-features-check.mjs` ✅、`ui-modes-check.mjs` ✅（0 浏览器报错）。
 
 ---
 
@@ -224,6 +238,7 @@ npm run typecheck                                 # 服务端 tsc + 前端 vue-t
 - **改品牌色/字体**：`web/src/styles/main.css` 顶部 CSS 变量；显示字体在 `web/src/main.ts` 引入的 `@fontsource/zcool-kuaile`（OFL 协议、本地打包）
 - **应用图标**：`web/public/favicon.svg`
 - **广告 / 提示**：当前提示固定为「拼音首字母」（`server/src/hint.ts`）；H5 广告是 `web/src/lib/ads.ts` 里的模拟激励广告，接真实小游戏广告时替换 `rewardedAd` 适配器即可（`docs/看广告换提示.md`）
+- **新玩法（v2）**：分类/自定义词、表情互动、9 种模式、卧底、接力、投票、回放、个人档案的规则与实现见 `docs/新玩法说明.md`
 
 ---
 

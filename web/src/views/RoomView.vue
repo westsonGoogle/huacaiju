@@ -6,13 +6,15 @@ import type {
   FeedItem,
   GuessAck,
   OkAck,
+  ReactionItem,
   RoomConfig,
   StatePayload,
+  VoteTag,
   YouState,
 } from '../../../shared/types';
 import { phaseTotalMs } from '../../../shared/constants';
 import { rewardedAd } from '../lib/ads';
-import { clearCred, getCred } from '../lib/profile';
+import { clearCred, getCred, recordGameResult } from '../lib/profile';
 import { socket } from '../lib/socket';
 import { toast } from '../lib/toast';
 import { loadConfig } from '../lib/publicOrigin';
@@ -34,6 +36,8 @@ const now = ref(Date.now());
 const offset = ref(0);
 const playRef = ref<InstanceType<typeof PlayPanel> | null>(null);
 const adBusy = ref(false);
+const reactions = ref<(ReactionItem & { left: number })[]>([]);
+const reactionTimers = new Map<string, number>();
 
 let tick: number | null = null;
 let leaving = false;
@@ -52,7 +56,9 @@ const remainingMs = computed(() => {
 });
 const totalMs = computed(() => {
   const r = room.value;
-  return r ? phaseTotalMs(r.phase, r.config.drawTime) : 0;
+  if (!r) return 0;
+  if (r.phase === 'drawing' && r.relay) return r.relay.totalMs;
+  return phaseTotalMs(r.phase, r.config.drawTime);
 });
 
 function syncClock(serverTime: number): void {
@@ -69,10 +75,26 @@ function onState(p: StatePayload): void {
   syncClock(p.room.serverTime);
   if (prevKey !== nextKey) feed.value = [...p.room.feed];
   else if (p.room.feed.length >= feed.value.length) feed.value = [...p.room.feed];
+  // 结算时把本机玩家成绩记入「我的画猜档案」（内部按 code:finishedAt 去重）
+  if (p.room.phase === 'gameEnd' && p.room.result && p.you) {
+    recordGameResult(p.room.code, p.room.result, p.you.id);
+  }
 }
 
 function onFeed(item: FeedItem): void {
   feed.value = [...feed.value.slice(-19), item];
+}
+
+function onReactionNew(item: ReactionItem): void {
+  if (!item?.id) return;
+  const hash = Number.parseInt(item.id.slice(0, 4), 16);
+  const left = 8 + ((Number.isFinite(hash) ? hash : Math.floor(Math.random() * 1000)) % 84);
+  reactions.value = [...reactions.value.slice(-9), { ...item, left }];
+  const timer = window.setTimeout(() => {
+    reactions.value = reactions.value.filter((r) => r.id !== item.id);
+    reactionTimers.delete(item.id);
+  }, 2300);
+  reactionTimers.set(item.id, timer);
 }
 function onDrawOp(op: DrawOp): void {
   playRef.value?.applyOp(op);
@@ -136,6 +158,28 @@ function onReroll(): void {
 function onOp(op: DrawOp): void {
   socket.emit('draw:op', op);
 }
+function onVote(tag: VoteTag): void {
+  socket.emit('game:vote', { tag }, (ack: OkAck) => {
+    if (!ack?.ok && ack?.error) toast(ack.error, 'error', 1400);
+  });
+}
+function onReact(emoji: string): void {
+  if (!socket.connected) return;
+  socket.emit('reaction:send', { emoji }, (ack: OkAck) => {
+    // 冷却时间内的“慢一点～”静默忽略，避免刷屏 toast
+    if (!ack?.ok && ack?.error && ack.error !== '慢一点～') toast(ack.error, 'error', 1400);
+  });
+}
+function onCustomAdd(word: string): void {
+  socket.emit('room:custom-add', { word }, (ack: OkAck) => {
+    if (!ack?.ok) toast(ack?.error || '添加失败', 'error', 1600);
+  });
+}
+function onCustomRemove(word: string): void {
+  socket.emit('room:custom-remove', { word }, (ack: OkAck) => {
+    if (!ack?.ok) toast(ack?.error || '删除失败', 'error', 1600);
+  });
+}
 function onGuess(text: string): void {
   socket.emit('guess', { text }, (ack: GuessAck) => {
     if (!ack) return;
@@ -162,7 +206,7 @@ async function onRequestHint(): Promise<void> {
   const r = room.value;
   const u = you.value;
   if (!r || !u || r.phase !== 'drawing' || r.paused || r.hint) return;
-  if (u.isDrawer || u.spectator) return;
+  if (u.isDrawer || u.isRelayDrawer || u.isUndercover || u.spectator) return;
   if (!socket.connected) {
     toast('网络断开，重连后再试', 'error', 1600);
     return;
@@ -229,6 +273,7 @@ onMounted(() => {
   socket.on('room:state', onState);
   socket.on('feed:new', onFeed);
   socket.on('draw:op', onDrawOp);
+  socket.on('reaction:new', onReactionNew);
   socket.on('room:closed', onClosed);
   socket.on('connect', onConnect);
   socket.on('disconnect', onDisconnect);
@@ -244,9 +289,12 @@ onBeforeUnmount(() => {
   socket.off('room:state', onState);
   socket.off('feed:new', onFeed);
   socket.off('draw:op', onDrawOp);
+  socket.off('reaction:new', onReactionNew);
   socket.off('room:closed', onClosed);
   socket.off('connect', onConnect);
   socket.off('disconnect', onDisconnect);
+  for (const timer of reactionTimers.values()) window.clearTimeout(timer);
+  reactionTimers.clear();
   if (tick !== null) window.clearInterval(tick);
   // 浏览器后退 / 直接改地址离开房间时，Socket 不会自动断开：
   // 主动通知服务端离房，避免大厅里留下“幽灵玩家”或占着房主位置
@@ -265,6 +313,8 @@ onBeforeUnmount(() => {
         :you="you"
         :connected="connected"
         @set-config="onSetConfig"
+        @custom-add="onCustomAdd"
+        @custom-remove="onCustomRemove"
         @start="onStart"
         @leave="onLeave"
       />
@@ -275,6 +325,7 @@ onBeforeUnmount(() => {
         :you="you"
         :connected="connected"
         :host-name="hostName"
+        :mode="room.config.mode"
         @again="onAgain"
         @lobby="onLobby"
         @leave="onLeave"
@@ -291,11 +342,14 @@ onBeforeUnmount(() => {
         :now="now"
         :reload-nonce="epoch"
         :hint-busy="adBusy"
+        :reactions="reactions"
         @choose="onChoose"
         @reroll="onReroll"
         @op="onOp"
         @guess="onGuess"
         @request-hint="onRequestHint"
+        @vote="onVote"
+        @react="onReact"
         @leave="onLeave"
       />
       <div v-else class="room-loading">

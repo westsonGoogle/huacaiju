@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import type { Difficulty, DrawTime, RoomConfig, RoomState, Rounds, YouState } from '../../../shared/types';
+import type { Difficulty, DrawTime, GameMode, RoomConfig, RoomState, Rounds, YouState } from '../../../shared/types';
 import {
+  CUSTOM_WORD_MAX,
   DIFFICULTY_HINT,
   DIFFICULTY_LABEL,
   DIFFICULTY_OPTIONS,
+  GAME_MODES,
+  MAX_CUSTOM_WORDS,
   MAX_PLAYERS,
+  MODE_HINT,
+  MODE_LABEL,
+  MODE_MIN_PLAYERS,
   ROUND_OPTIONS,
   TIME_OPTIONS,
+  WORD_CATEGORY_OPTIONS,
 } from '../../../shared/constants';
 import { joinUrl } from '../lib/publicOrigin';
 import BrandLogo from './BrandLogo.vue';
@@ -22,6 +29,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'set-config', patch: Partial<RoomConfig>): void;
+  (e: 'custom-add', word: string): void;
+  (e: 'custom-remove', word: string): void;
   (e: 'start'): void;
   (e: 'leave'): void;
 }>();
@@ -33,10 +42,14 @@ const isHost = computed(() => !!props.you?.isHost);
 const mySpectator = computed(() => !!props.you?.spectator);
 const activePlayers = computed(() => props.room.players.filter((p) => !p.spectator));
 const connectedCount = computed(() => activePlayers.value.filter((p) => p.connected).length);
-const canStart = computed(() => isHost.value && props.connected && connectedCount.value >= 2);
+const minPlayers = computed(() => MODE_MIN_PLAYERS[props.room.config.mode] ?? 2);
+const canStart = computed(() => isHost.value && props.connected && connectedCount.value >= minPlayers.value);
 const inviteUrl = computed(() => joinUrl(props.room.code));
 const hostName = computed(() => props.room.players.find((p) => p.isHost)?.name || '房主');
 const tileColors = ['#FFE8A3', '#FFD9D1', '#D8E8FF', '#DBF3E1', '#F0DFFF', '#FFE2F0'];
+const newWord = ref('');
+const selectedCats = computed(() => new Set(props.room.config.categories ?? []));
+const customFull = computed(() => props.room.customWords.length >= MAX_CUSTOM_WORDS);
 
 function setTime(v: DrawTime): void {
   if (isHost.value && props.room.config.drawTime !== v) emit('set-config', { drawTime: v });
@@ -46,6 +59,25 @@ function setRounds(v: Rounds): void {
 }
 function setDiff(v: Difficulty): void {
   if (isHost.value && props.room.config.difficulty !== v) emit('set-config', { difficulty: v });
+}
+function setMode(m: GameMode): void {
+  if (isHost.value && props.room.config.mode !== m) emit('set-config', { mode: m });
+}
+function setCategories(cats: string[]): void {
+  if (isHost.value) emit('set-config', { categories: cats });
+}
+function toggleCategory(cat: string): void {
+  if (!isHost.value) return;
+  const next = new Set(selectedCats.value);
+  if (next.has(cat)) next.delete(cat);
+  else next.add(cat);
+  emit('set-config', { categories: WORD_CATEGORY_OPTIONS.filter((c) => next.has(c)) });
+}
+function addCustomWord(): void {
+  const w = newWord.value.trim();
+  if (!w || customFull.value) return;
+  emit('custom-add', w);
+  newWord.value = '';
 }
 </script>
 
@@ -105,8 +137,10 @@ function setDiff(v: Difficulty): void {
           </div>
         </div>
         <p v-if="mySpectator" class="spectator-note">👀 你在旁观，下一局开始时会自动上场</p>
-        <p v-else-if="connectedCount < 2" class="need-more">还差 {{ 2 - connectedCount }} 个人就能开局，快喊人 👋</p>
-        <p v-else class="ready-text">人齐了就可以开画，至少 2 人，最多 {{ MAX_PLAYERS }} 人</p>
+        <p v-else-if="connectedCount < minPlayers" class="need-more">
+          还差 {{ minPlayers - connectedCount }} 个人（当前玩法至少 {{ minPlayers }} 人），快喊人 👋
+        </p>
+        <p v-else class="ready-text">人齐了就可以开画，当前玩法至少 {{ minPlayers }} 人，最多 {{ MAX_PLAYERS }} 人</p>
       </section>
 
       <!-- 设置 -->
@@ -168,14 +202,109 @@ function setDiff(v: Difficulty): void {
         </div>
         <p class="diff-hint">{{ DIFFICULTY_HINT[room.config.difficulty] }}</p>
 
+        <div class="setting-block">
+          <div class="setting-row">
+            <span class="setting-label">🎮 玩法模式</span>
+            <span class="muted small">{{ MODE_LABEL[room.config.mode] }}<template v-if="minPlayers > 2"> · 至少 {{ minPlayers }} 人</template></span>
+          </div>
+          <div class="mode-grid" :class="{ readonly: !isHost }">
+            <button
+              v-for="m in GAME_MODES"
+              :key="m"
+              type="button"
+              class="mode-btn"
+              :class="{ active: room.config.mode === m }"
+              :disabled="!isHost"
+              @click="setMode(m)"
+            >
+              {{ MODE_LABEL[m] }}
+            </button>
+          </div>
+          <p class="diff-hint">{{ MODE_HINT[room.config.mode] }}</p>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-row">
+            <span class="setting-label">🎯 本局词库</span>
+            <span class="muted small">
+              {{ room.config.categories.length ? `已选 ${room.config.categories.length} 类` : '全部 25 类' }}
+            </span>
+          </div>
+          <div class="cat-picker" :class="{ readonly: !isHost }">
+            <button
+              type="button"
+              class="cat-chip"
+              :class="{ active: room.config.categories.length === 0 }"
+              :disabled="!isHost"
+              @click="setCategories([])"
+            >
+              全部
+            </button>
+            <button
+              v-for="c in WORD_CATEGORY_OPTIONS"
+              :key="c"
+              type="button"
+              class="cat-chip"
+              :class="{ active: selectedCats.has(c) }"
+              :disabled="!isHost"
+              @click="toggleCategory(c)"
+            >
+              {{ c }}
+            </button>
+          </div>
+          <p class="diff-hint">不选就是全部；可多选，局内只会抽中已选分类的词。</p>
+        </div>
+
+        <div class="setting-block custom-block">
+          <div class="setting-row">
+            <span class="setting-label">✏️ 自定义词库</span>
+            <span class="muted small">{{ room.customWords.length }} / {{ MAX_CUSTOM_WORDS }} · 仅本房间</span>
+          </div>
+          <form class="custom-form" @submit.prevent="addCustomWord">
+            <input
+              v-model="newWord"
+              class="field custom-input"
+              type="text"
+              :maxlength="CUSTOM_WORD_MAX"
+              placeholder="加个朋友才懂的词（最多 6 字）"
+              autocomplete="off"
+              :disabled="!connected || customFull"
+            />
+            <button
+              type="submit"
+              class="btn btn-sm custom-add-btn"
+              :disabled="!connected || customFull || !newWord.trim()"
+            >
+              添加
+            </button>
+          </form>
+          <div v-if="room.customWords.length" class="custom-list">
+            <span v-for="w in room.customWords" :key="w" class="custom-chip">
+              {{ w }}
+              <button
+                v-if="isHost"
+                type="button"
+                class="custom-del"
+                :aria-label="`删除自定义词 ${w}`"
+                @click="emit('custom-remove', w)"
+              >
+                ✕
+              </button>
+            </span>
+          </div>
+          <p class="diff-hint">只在本房间生效、会优先出题；公共词库已有的词和敏感词会被拦截，房主可删除。</p>
+        </div>
+
         <div class="flow-note">
           <span class="flow-step">选词 15 秒</span>
           <span class="flow-arrow">→</span>
-          <span class="flow-step">作画 {{ room.config.drawTime }} 秒</span>
+          <span class="flow-step">
+            {{ room.config.mode === 'relay' ? '每人接力 10 秒' : `作画 ${room.config.drawTime} 秒` }}
+          </span>
           <span class="flow-arrow">→</span>
           <span class="flow-step">抢答得分</span>
           <span class="flow-arrow">→</span>
-          <span class="flow-step">换下一位</span>
+          <span class="flow-step">{{ room.config.mode === 'relay' ? '接力轮换' : '换下一位' }}</span>
         </div>
       </section>
 
@@ -185,9 +314,12 @@ function setDiff(v: Difficulty): void {
           <button type="button" class="btn btn-primary btn-lg btn-block" :disabled="!canStart" @click="emit('start')">
             开始游戏 <span class="arrow">→</span>
           </button>
-          <p v-if="connectedCount < 2" class="start-hint">还差 {{ 2 - connectedCount }} 个人，先把二维码发群里</p>
+          <p v-if="connectedCount < minPlayers" class="start-hint">
+            还差 {{ minPlayers - connectedCount }} 个人（{{ MODE_LABEL[room.config.mode] }}至少 {{ minPlayers }} 人），先把二维码发群里
+          </p>
           <p v-else class="start-hint">
-            {{ connectedCount }} 人 · 每人画 {{ room.config.rounds }} 轮 · 共 {{ connectedCount * room.config.rounds }} 回合 ·
+            {{ connectedCount }} 人 · {{ MODE_LABEL[room.config.mode] }} ·
+            {{ room.config.mode === 'relay' ? `接力 ${room.config.rounds} 轮` : `每人画 ${room.config.rounds} 轮` }} ·
             {{ DIFFICULTY_LABEL[room.config.difficulty] }}难度
           </p>
           <p v-if="!connected" class="start-hint warn">网络断开，重连后再开始</p>
@@ -463,6 +595,108 @@ function setDiff(v: Difficulty): void {
   font-weight: 700;
   color: var(--ink-soft);
   text-align: center;
+}
+
+/* ── 玩法模式 / 词库分类 / 自定义词库 ── */
+.setting-block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1.5px dashed rgba(33, 28, 23, 0.16);
+}
+.setting-block .setting-row { margin-bottom: 8px; }
+.mode-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mode-btn {
+  padding: 6px 11px;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.2;
+  transition: transform 0.08s ease, background 0.12s ease;
+}
+.mode-btn:active:not(:disabled) { transform: scale(0.96); }
+.mode-btn.active { background: var(--yellow); box-shadow: 2px 2px 0 var(--ink); }
+.mode-btn:disabled { cursor: default; opacity: 0.62; }
+.mode-btn.active:disabled { opacity: 1; }
+.mode-grid.readonly .mode-btn:not(.active) { opacity: 0.55; }
+.cat-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 2px 2px 4px;
+}
+.cat-chip {
+  padding: 4px 9px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.cat-chip.active { background: var(--yellow); box-shadow: 1.5px 1.5px 0 var(--ink); }
+.cat-chip:disabled { cursor: default; opacity: 0.65; }
+.cat-chip.active:disabled { opacity: 1; }
+.cat-picker.readonly .cat-chip:not(.active) { opacity: 0.5; }
+.custom-form {
+  display: flex;
+  gap: 7px;
+  align-items: stretch;
+}
+.custom-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 12px;
+}
+.custom-add-btn {
+  flex: none;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.custom-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.custom-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: #ffe8a3;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.custom-del {
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  background: #fff;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1;
+  padding: 0;
 }
 
 @media (min-width: 860px) {

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { GameResult, HistoryItem, YouState } from '../../../shared/types';
+import type { GameMode, GameResult, HistoryItem, YouState } from '../../../shared/types';
 import { formatDate } from '../lib/format';
 import { buildPoster, downloadBlob } from '../lib/poster';
 import { homeUrl } from '../lib/publicOrigin';
 import { toast } from '../lib/toast';
 import BrandLogo from './BrandLogo.vue';
+import ReplayCanvas from './ReplayCanvas.vue';
 import StrokeThumb from './StrokeThumb.vue';
 
 const props = defineProps<{
@@ -15,6 +16,8 @@ const props = defineProps<{
   connected: boolean;
   /** 当前房主昵称（对局结束后房主可能已移交，result 里是结算时的旧快照） */
   hostName?: string;
+  /** 本局玩法模式（镜像画需要在回放/战报里翻转画作） */
+  mode?: GameMode;
 }>();
 
 const emit = defineEmits<{
@@ -41,12 +44,23 @@ const gallery = computed(() => [...props.result.history].sort((a, b) => a.turnIn
 const selected = ref<HistoryItem | null>(null);
 const posterBusy = ref(false);
 const myResult = computed(() => props.result.players.find((p) => p.id === props.you?.id));
+const mirrored = computed(() => props.mode === 'mirror' || props.result.mode === 'mirror');
+const teamResult = computed(() => {
+  const ts = props.result.teamScores;
+  if (!ts) return null;
+  return {
+    red: ts.red,
+    blue: ts.blue,
+    winner: props.result.winnerTeam,
+    text: props.result.winnerTeam === 'red' ? '红队获胜！' : props.result.winnerTeam === 'blue' ? '蓝队获胜！' : '平局！',
+  };
+});
 
 async function savePoster(): Promise<void> {
   if (posterBusy.value) return;
   posterBusy.value = true;
   try {
-    const blob = await buildPoster(props.result, props.code, homeUrl());
+    const blob = await buildPoster(props.result, props.code, homeUrl(), mirrored.value);
     downloadBlob(blob, `画猜局-战报-${props.code}.png`);
     toast('战报图已生成，去群里晒一下吧', 'ok');
   } catch {
@@ -81,6 +95,13 @@ function onLobby(): void {
           你拿到 <b>{{ myResult.score }}</b> 分，排名第 <b>{{ myResult.rank }}</b> / {{ result.players.length }}
         </p>
         <p v-else-if="isSpectator" class="sub">这局你在旁观，下一局一起上</p>
+      </section>
+
+      <section v-if="teamResult" class="team-result" :class="teamResult.winner ?? 'tie'" aria-label="红蓝对抗结果">
+        <span class="tr-team red">🔴 红队 <b>{{ teamResult.red }}</b></span>
+        <span class="tr-colon">:</span>
+        <span class="tr-team blue">🔵 蓝队 <b>{{ teamResult.blue }}</b></span>
+        <span class="tr-winner">{{ teamResult.text }}</span>
       </section>
 
       <section class="podium" aria-label="前三名">
@@ -128,7 +149,7 @@ function onLobby(): void {
           <span class="rank-no display">{{ p.rank }}</span>
           <span class="avatar avatar-sm">{{ p.avatar }}</span>
           <div class="rank-meta">
-            <b>{{ p.name }}<em v-if="p.id === you?.id">你</em></b>
+            <b><i v-if="p.team" class="team-dot" :class="p.team" :title="p.team === 'red' ? '红队' : '蓝队'"></i>{{ p.name }}<em v-if="p.id === you?.id">你</em></b>
             <small>猜中 {{ p.correctCount }} 次 · 画中 {{ p.drawSuccess }}/{{ p.drawTurns }}</small>
           </div>
           <b class="rank-score display">{{ p.score }}</b>
@@ -148,7 +169,7 @@ function onLobby(): void {
             class="art-card"
             @click="selected = h"
           >
-            <div class="art-thumb"><StrokeThumb :strokes="h.strokes" :res="420" /></div>
+            <div class="art-thumb"><StrokeThumb :strokes="h.strokes" :res="420" :mirrored="mirrored" /></div>
             <div class="art-meta">
               <b>「{{ h.word }}」</b>
               <span>
@@ -193,7 +214,9 @@ function onLobby(): void {
       <div v-if="selected" class="lightbox" @click.self="selected = null">
         <div class="lightbox-card">
           <button type="button" class="lightbox-close" aria-label="关闭大图" @click="selected = null">✕</button>
-          <div class="lightbox-art"><StrokeThumb :strokes="selected.strokes" :res="900" /></div>
+          <div class="lightbox-art">
+            <ReplayCanvas :strokes="selected.strokes" :res="900" :mirrored="mirrored" />
+          </div>
           <div class="lightbox-meta">
             <b class="display">「{{ selected.word }}」</b>
             <span>
@@ -241,6 +264,44 @@ function onLobby(): void {
 .res-head .sub { margin-top: 8px; font-size: 14px; font-weight: 700; color: var(--ink-soft); }
 .res-head .sub b { color: var(--ink); font-weight: 900; font-size: 17px; }
 
+.team-result {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 2.5px solid var(--ink);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 3px 3px 0 var(--ink);
+  font-weight: 900;
+}
+.team-result.red { background: #ffe1db; }
+.team-result.blue { background: #dbe8ff; }
+.tr-team { font-size: 15px; }
+.tr-team b { font-size: 22px; font-family: var(--font-display); font-weight: 400; }
+.tr-team.red b { color: #c92a2a; }
+.tr-team.blue b { color: #1c4ed8; }
+.tr-colon { font-size: 20px; color: var(--ink-soft); }
+.tr-winner {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--yellow);
+  border: 2px solid var(--ink);
+  font-size: 12px;
+}
+.team-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink);
+  margin-right: 4px;
+  vertical-align: 0;
+}
+.team-dot.red { background: #ff5a3c; }
+.team-dot.blue { background: #2b7fff; }
 .podium {
   display: flex;
   align-items: flex-end;
@@ -457,7 +518,6 @@ function onLobby(): void {
   box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.35);
 }
 .lightbox-art {
-  aspect-ratio: 4 / 3;
   overflow: hidden;
   border: 2.5px solid var(--ink);
   border-radius: 14px;

@@ -35,16 +35,21 @@ export function renderStrokeSmooth(ctx: CanvasRenderingContext2D, s: Stroke, w: 
   ctx.stroke();
 }
 
-/** 白纸底 + 全部笔画 */
+/** 白纸底 + 全部笔画；mirror=true 用于「镜像画」模式的回放/缩略图/战报 */
 export function renderStrokes(
   ctx: CanvasRenderingContext2D,
   strokes: readonly Stroke[],
   w: number,
   h: number,
+  mirror = false,
 ): void {
   ctx.save();
   ctx.fillStyle = PAPER;
   ctx.fillRect(0, 0, w, h);
+  if (mirror) {
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+  }
   for (const s of strokes) renderStrokeSmooth(ctx, s, w, h);
   ctx.restore();
 }

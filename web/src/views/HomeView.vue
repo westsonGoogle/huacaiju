@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { NAME_MAX } from '../../../shared/constants';
+import { NAME_MAX, TITLE_INFO } from '../../../shared/constants';
 import type { CreateAck } from '../../../shared/types';
-import { loadProfile, saveProfile, setCred } from '../lib/profile';
+import { loadProfile, loadStats, saveProfile, setCred } from '../lib/profile';
 import { loadConfig } from '../lib/publicOrigin';
 import { socket } from '../lib/socket';
 import { toast } from '../lib/toast';
@@ -14,6 +14,9 @@ const router = useRouter();
 const saved = loadProfile();
 const name = ref(saved.name);
 const avatar = ref(saved.avatar);
+const stats = ref(loadStats());
+const winRate = (): string =>
+  stats.value.gamesPlayed > 0 ? `${Math.round((stats.value.wins / stats.value.gamesPlayed) * 100)}%` : '—';
 const joinCode = ref('');
 const creating = ref(false);
 const error = ref('');
@@ -72,6 +75,7 @@ function joinByCode(): void {
 }
 
 onMounted(() => {
+  stats.value = loadStats();
   void loadConfig();
   socket.on('connect', onConnect);
   socket.on('disconnect', onDisconnect);
@@ -196,6 +200,44 @@ onBeforeUnmount(() => {
         <span class="step-no display">3</span>
         <div><b>轮流画，抢着猜，看谁最会读心</b><p>画手不能写字说话；第一个猜中的人得分最高</p></div>
       </div>
+    </section>
+
+    <!-- 我的画猜档案（本机记录） -->
+    <section class="archive panel" aria-label="我的画猜档案">
+      <div class="archive-head">
+        <div>
+          <p class="archive-kicker">📒 我的画猜档案</p>
+          <h2 class="display">今晚的战绩都记在这里</h2>
+        </div>
+        <span class="chip chip-yellow">本机记录</span>
+      </div>
+      <template v-if="stats.gamesPlayed > 0">
+        <div class="archive-stats">
+          <div class="archive-stat"><b class="display">{{ stats.gamesPlayed }}</b><small>对局</small></div>
+          <div class="archive-stat"><b class="display">{{ stats.wins }}</b><small>胜场</small></div>
+          <div class="archive-stat"><b class="display">{{ winRate() }}</b><small>胜率</small></div>
+          <div class="archive-stat"><b class="display">{{ stats.bestScore }}</b><small>最高分</small></div>
+          <div class="archive-stat"><b class="display">{{ stats.totalCorrect }}</b><small>猜中次数</small></div>
+          <div class="archive-stat"><b class="display">{{ stats.totalDrawSuccess }}/{{ stats.totalDrawTurns }}</b><small>画中/作画</small></div>
+        </div>
+        <div class="archive-titles">
+          <span
+            v-for="t in TITLE_INFO"
+            :key="t.key"
+            class="archive-title"
+            :class="{ owned: (stats.titles[t.key] || 0) > 0 }"
+            :title="(stats.titles[t.key] || 0) > 0 ? `已获得 ${stats.titles[t.key]} 次` : '还没获得'"
+          >
+            <span class="at-emoji">{{ t.emoji }}</span>
+            <span class="at-label">{{ t.label }}</span>
+            <b v-if="(stats.titles[t.key] || 0) > 0">×{{ stats.titles[t.key] }}</b>
+            <b v-else class="at-lock">未解锁</b>
+          </span>
+        </div>
+      </template>
+      <p v-else class="archive-empty">
+        完成一局并进入结算后，这里会自动记录你的对局数、胜场、最高分和收集到的称号（只保存在当前浏览器，不上传账号）。
+      </p>
     </section>
 
     <div class="scene-row">
@@ -542,6 +584,84 @@ onBeforeUnmount(() => {
   opacity: 0.9;
 }
 
+/* ── 我的画猜档案 ── */
+.archive {
+  margin-top: 18px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.archive-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.archive-kicker {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  letter-spacing: 0.06em;
+}
+.archive-head h2 { font-size: clamp(20px, 2.6vw, 28px); }
+.archive-stats {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.archive-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 4px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: #fff;
+  text-align: center;
+}
+.archive-stat b { font-size: clamp(18px, 2.2vw, 26px); font-weight: 400; line-height: 1.1; }
+.archive-stat small { font-size: 10px; font-weight: 800; color: var(--ink-soft); white-space: nowrap; }
+.archive-titles { display: flex; flex-wrap: wrap; gap: 6px; }
+.archive-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 2px dashed rgba(33, 28, 23, 0.28);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.archive-title.owned {
+  border-style: solid;
+  border-color: var(--ink);
+  background: var(--yellow);
+  color: var(--ink);
+  box-shadow: 1.5px 1.5px 0 var(--ink);
+}
+.archive-title .at-emoji { font-size: 14px; line-height: 1; }
+.archive-title b { font-size: 10px; font-weight: 900; margin-left: 1px; }
+.archive-title .at-lock { color: var(--muted); font-weight: 700; font-size: 9px; }
+.archive-empty {
+  margin: 0;
+  padding: 12px;
+  border: 2px dashed rgba(33, 28, 23, 0.22);
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  line-height: 1.6;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.5);
+}
+
 @media (max-width: 900px) {
   .home { padding: max(10px, var(--safe-top)) 14px 26px; }
   .nav-chip { display: none; }
@@ -589,6 +709,8 @@ onBeforeUnmount(() => {
   .steps { grid-template-columns: 1fr; gap: 8px; margin-top: 20px; }
   .step { padding: 10px 12px; align-items: center; gap: 10px; }
   .step p { font-size: 11px; margin-top: 1px; }
+  .archive-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .archive { padding: 14px 12px; }
   .scene-row { margin-top: 18px; gap: 6px; }
   .scene-label { flex-basis: 100%; text-align: center; margin: 0 0 2px; }
   .home-foot { margin-top: 20px; font-size: 11px; }

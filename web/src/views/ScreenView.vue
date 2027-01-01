@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import type { DrawOp, FeedItem, OkAck, StatePayload } from '../../../shared/types';
-import { DIFFICULTY_LABEL, phaseTotalMs } from '../../../shared/constants';
+import type { DrawOp, FeedItem, OkAck, ReactionItem, StatePayload } from '../../../shared/types';
+import { DIFFICULTY_LABEL, MODE_LABEL, VOTE_OPTIONS, phaseTotalMs } from '../../../shared/constants';
 import { joinUrl, loadConfig } from '../lib/publicOrigin';
 import { socket } from '../lib/socket';
 import { formatDate } from '../lib/format';
@@ -27,10 +27,12 @@ const errorMsg = ref('');
 const loading = ref(false);
 const connected = ref(socket.connected);
 const feed = ref<FeedItem[]>([]);
+const reactions = ref<(ReactionItem & { left: number })[]>([]);
 const epoch = ref(0);
 const now = ref(Date.now());
 const offset = ref(0);
 const canvasRef = ref<InstanceType<typeof DrawingCanvas> | null>(null);
+const reactionTimers = new Map<string, number>();
 
 let tick: number | null = null;
 /** 每次 screen:join 递增，用于丢弃切换房间后才回来的旧响应 */
@@ -57,7 +59,12 @@ const remainingMs = computed(() => {
   if (r.deadline == null) return 0;
   return Math.max(0, r.deadline - now.value);
 });
-const totalMs = computed(() => (room.value ? phaseTotalMs(room.value.phase, room.value.config.drawTime) : 0));
+const totalMs = computed(() => {
+  const r = room.value;
+  if (!r) return 0;
+  if (r.phase === 'drawing' && r.relay) return r.relay.totalMs;
+  return phaseTotalMs(r.phase, r.config.drawTime);
+});
 const pausedLeftSec = computed(() =>
   room.value?.paused ? Math.max(0, Math.ceil((room.value.paused.resumeAt - now.value) / 1000)) : 0,
 );
@@ -97,6 +104,22 @@ function onFeed(item: FeedItem): void {
   if (!payload.value) return;
   feed.value = [...feed.value.slice(-29), item];
 }
+function onReactionNew(item: ReactionItem): void {
+  if (!payload.value || !item?.id) return;
+  const hash = Number.parseInt(item.id.slice(0, 4), 16);
+  const left = 8 + ((Number.isFinite(hash) ? hash : Math.floor(Math.random() * 1000)) % 84);
+  reactions.value = [...reactions.value.slice(-11), { ...item, left }];
+  const timer = window.setTimeout(() => {
+    reactions.value = reactions.value.filter((r) => r.id !== item.id);
+    reactionTimers.delete(item.id);
+  }, 2600);
+  reactionTimers.set(item.id, timer);
+}
+function clearReactions(): void {
+  for (const t of reactionTimers.values()) window.clearTimeout(t);
+  reactionTimers.clear();
+  reactions.value = [];
+}
 function onDrawOp(op: DrawOp): void {
   if (!payload.value) return;
   canvasRef.value?.applyOp(op);
@@ -106,6 +129,7 @@ function onClosed(info?: { message?: string }): void {
   loading.value = false;
   payload.value = null;
   feed.value = [];
+  clearReactions();
   errorMsg.value = info?.message || '房间已解散';
   codeInput.value = code.value;
 }
@@ -175,6 +199,7 @@ watch(code, (c, prev) => {
   loading.value = false;
   payload.value = null;
   feed.value = [];
+  clearReactions();
   epoch.value = 0;
   errorMsg.value = '';
   if (c && socket.connected) joinScreen(c);
@@ -184,6 +209,7 @@ onMounted(() => {
   void loadConfig();
   socket.on('room:state', onState);
   socket.on('feed:new', onFeed);
+  socket.on('reaction:new', onReactionNew);
   socket.on('draw:op', onDrawOp);
   socket.on('room:closed', onClosed);
   socket.on('connect', onConnect);
@@ -198,10 +224,12 @@ onMounted(() => {
 onBeforeUnmount(() => {
   socket.off('room:state', onState);
   socket.off('feed:new', onFeed);
+  socket.off('reaction:new', onReactionNew);
   socket.off('draw:op', onDrawOp);
   socket.off('room:closed', onClosed);
   socket.off('connect', onConnect);
   socket.off('disconnect', onDisconnect);
+  clearReactions();
   if (tick !== null) window.clearInterval(tick);
 });
 </script>
@@ -258,6 +286,7 @@ onBeforeUnmount(() => {
           <span class="s-tag">大屏模式</span>
         </div>
         <div class="s-meta">
+          <span class="chip chip-plain">🎮 {{ MODE_LABEL[room.config.mode] }}</span>
           <span v-if="phase !== 'lobby'" class="chip chip-plain">第 {{ room.round }}/{{ room.totalRounds }} 轮</span>
           <span class="chip chip-yellow">房间 {{ room.code }}</span>
         </div>
@@ -295,9 +324,12 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="lr-foot">
-            <span>⏱ {{ room.config.drawTime }} 秒 / 回合</span>
-            <span>🔁 每人 {{ room.config.rounds }} 轮</span>
+            <span>🎮 {{ MODE_LABEL[room.config.mode] }}</span>
+            <span v-if="room.config.mode !== 'relay'">⏱ {{ room.config.drawTime }} 秒 / 回合</span>
+            <span v-else>⏱ 每人接力 10 秒</span>
+            <span>🔁 {{ room.config.rounds }} 轮</span>
             <span>🎲 {{ DIFFICULTY_LABEL[room.config.difficulty] }}难度</span>
+            <span>🎯 {{ room.config.categories.length ? `${room.config.categories.length} 类` : '全部词库' }}</span>
           </div>
         </section>
       </main>
@@ -309,7 +341,17 @@ onBeforeUnmount(() => {
             <div class="s-drawer">
               <span class="avatar">{{ room.drawer?.avatar || '🎨' }}</span>
               <div class="s-drawer-text">
-                <small>{{ phase === 'choosing' ? '正在选词' : '本轮画手' }}</small>
+                <small>
+                  {{
+                    phase === 'choosing'
+                      ? room.relay
+                        ? `接力选词 ${room.relay.index + 1}/${room.relay.count}`
+                        : '正在选词'
+                      : room.relay
+                        ? `接力 ${room.relay.index + 1}/${room.relay.count} 棒`
+                        : '本轮画手'
+                  }}
+                </small>
                 <b class="display">{{ room.drawer?.name }}</b>
               </div>
             </div>
@@ -339,7 +381,20 @@ onBeforeUnmount(() => {
               tool="pen"
               color="#211C17"
               :size="14"
+              :mirrored="room.config.mode === 'mirror'"
             />
+
+            <div v-if="reactions.length" class="s-reaction-layer" aria-hidden="true">
+              <span
+                v-for="r in reactions"
+                :key="r.id"
+                class="s-reaction"
+                :style="{ left: `${r.left}%` }"
+              >
+                <em>{{ r.emoji }}</em>
+                <small>{{ r.name }} · {{ r.label }}</small>
+              </span>
+            </div>
 
             <div v-if="phase === 'choosing'" class="s-overlay">
               <div class="ov-emoji">✏️</div>
@@ -371,7 +426,16 @@ onBeforeUnmount(() => {
                 <div class="ov-kicker">📡 画手掉线，本回合跳过</div>
                 <div class="ov-word display">「{{ lastRound.word }}」</div>
               </template>
-              <div class="ov-next">下一回合马上开始…</div>
+              <div v-if="lastRound.undercover" class="ov-undercover" :class="{ success: lastRound.undercover.success }">
+                🕵️ 卧底：{{ lastRound.undercover.avatar }} {{ lastRound.undercover.name }} ·
+                {{ lastRound.undercover.success ? `得逞 +${lastRound.undercover.points}` : '没得逞' }}
+              </div>
+              <div class="ov-votes">
+                <span v-for="v in VOTE_OPTIONS" :key="v.tag">
+                  {{ v.emoji }} {{ v.label }} <b>{{ lastRound.votes?.[v.tag] ?? 0 }}</b>
+                </span>
+              </div>
+              <div class="ov-next">马上进入下一回合…</div>
             </div>
           </div>
         </section>
@@ -380,6 +444,11 @@ onBeforeUnmount(() => {
           <div class="side-qr panel"><QrPanel :url="inviteUrl" :code="room.code" compact /></div>
           <div class="side-board panel">
             <h3 class="display">实时比分</h3>
+            <div v-if="room.teamScores" class="side-team-score">
+              <span class="red">🔴 红队 <b>{{ room.teamScores.red }}</b></span>
+              <span class="vs">VS</span>
+              <span class="blue">🔵 蓝队 <b>{{ room.teamScores.blue }}</b></span>
+            </div>
             <div class="board-list">
               <div
                 v-for="(p, i) in sorted"
@@ -389,7 +458,9 @@ onBeforeUnmount(() => {
               >
                 <span class="b-rank display">{{ i + 1 }}</span>
                 <span class="b-av">{{ p.avatar }}</span>
-                <span class="b-name">{{ p.name }}</span>
+                <span class="b-name">
+                  <i v-if="p.team" class="team-dot" :class="p.team" aria-hidden="true"></i>{{ p.name }}
+                </span>
                 <b class="b-score display">{{ p.score }}</b>
               </div>
             </div>
@@ -414,6 +485,14 @@ onBeforeUnmount(() => {
           <h1 class="display">本局结束！</h1>
           <span>{{ formatDate(room.result.finishedAt) }} · 房间 {{ room.code }}</span>
         </div>
+        <section v-if="room.result.teamScores" class="sr-team-result" :class="room.result.winnerTeam ?? 'tie'">
+          <span class="red">🔴 红队 <b>{{ room.result.teamScores.red }}</b></span>
+          <span class="vs">:</span>
+          <span class="blue">🔵 蓝队 <b>{{ room.result.teamScores.blue }}</b></span>
+          <em>
+            {{ room.result.winnerTeam === 'red' ? '红队获胜！' : room.result.winnerTeam === 'blue' ? '蓝队获胜！' : '平局！' }}
+          </em>
+        </section>
         <section class="sr-podium">
           <div v-for="it in podiumOrder" :key="it.p.id" class="sr-pod" :class="`rank-${it.rank}`">
             <div class="pod-medal">{{ it.medal }}</div>
@@ -432,7 +511,7 @@ onBeforeUnmount(() => {
         </section>
         <section class="sr-gallery">
           <div v-for="h in gallery" :key="`${h.turnIndex}-${h.word}`" class="sr-art">
-            <div class="sr-art-thumb"><StrokeThumb :strokes="h.strokes" :res="480" /></div>
+            <div class="sr-art-thumb"><StrokeThumb :strokes="h.strokes" :res="480" :mirrored="room.config.mode === 'mirror'" /></div>
             <div class="sr-art-meta">
               <b>「{{ h.word }}」</b>
               <span>
@@ -920,6 +999,128 @@ onBeforeUnmount(() => {
 .sr-art-meta b { font-size: clamp(12px, 1vw, 16px); font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sr-art-meta span { font-size: clamp(10px, 0.82vw, 13px); color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sr-foot { text-align: center; font-size: clamp(11px, 0.95vw, 15px); font-weight: 700; color: var(--ink-soft); padding-bottom: 2px; }
+
+/* ── 玩法模式扩展：队伍 / 表情 / 卧底 / 投票 ── */
+.s-meta { flex-wrap: wrap; justify-content: flex-end; }
+.s-reaction-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  overflow: hidden;
+  pointer-events: none;
+}
+.s-reaction {
+  position: absolute;
+  bottom: 8%;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  animation: s-reaction-float 2.5s ease-out forwards;
+  will-change: transform, opacity;
+}
+.s-reaction em {
+  font-style: normal;
+  font-size: clamp(38px, 4.6vw, 64px);
+  line-height: 1;
+  filter: drop-shadow(2px 2px 0 #fff) drop-shadow(-1.5px -1.5px 0 #fff);
+}
+.s-reaction small {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(33, 28, 23, 0.82);
+  color: #fff;
+  font-size: clamp(10px, 0.85vw, 14px);
+  font-weight: 800;
+  white-space: nowrap;
+}
+@keyframes s-reaction-float {
+  0% { transform: translate(-50%, 16px) scale(0.6); opacity: 0; }
+  15% { transform: translate(-50%, -14px) scale(1.08); opacity: 1; }
+  100% { transform: translate(-50%, -210px) scale(1); opacity: 0; }
+}
+.ov-undercover {
+  padding: 4px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  font-size: clamp(11px, 1vw, 15px);
+  font-weight: 800;
+}
+.ov-undercover.success { background: #e4dcff; }
+.ov-votes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: clamp(11px, 0.95vw, 14px);
+  font-weight: 800;
+}
+.ov-votes span {
+  padding: 3px 9px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--paper-2);
+}
+.ov-votes b { font-family: var(--font-display); font-weight: 400; font-size: 1.15em; margin-left: 2px; }
+.side-team-score {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: #fff;
+  font-size: clamp(11px, 1vw, 15px);
+  font-weight: 800;
+  flex: none;
+}
+.side-team-score .red { color: #c92a2a; }
+.side-team-score .blue { color: #1c4ed8; }
+.side-team-score b { font-family: var(--font-display); font-size: 1.25em; font-weight: 400; margin-left: 2px; }
+.side-team-score .vs { color: var(--ink-soft); font-size: 0.8em; }
+.team-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink);
+  margin-right: 4px;
+  vertical-align: 0;
+}
+.team-dot.red { background: #ff5a3c; }
+.team-dot.blue { background: #2b7fff; }
+.sr-team-result {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: clamp(8px, 1.2vw, 14px);
+  padding: 8px 18px;
+  border: 2.5px solid var(--ink);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 3px 3px 0 var(--ink);
+  font-size: clamp(14px, 1.4vw, 22px);
+  font-weight: 900;
+}
+.sr-team-result.red { background: #ffe1db; }
+.sr-team-result.blue { background: #dbe8ff; }
+.sr-team-result .red { color: #c92a2a; }
+.sr-team-result .blue { color: #1c4ed8; }
+.sr-team-result b { font-family: var(--font-display); font-weight: 400; font-size: 1.35em; margin-left: 3px; }
+.sr-team-result em {
+  font-style: normal;
+  padding: 2px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--yellow);
+  font-size: 0.72em;
+}
+.sr-titles { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 
 /* 小屏（横屏手机/小笔记本）兜底：允许大屏页滚动 */
 @media (max-width: 860px) {
